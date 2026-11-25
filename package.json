@@ -1,0 +1,14 @@
+{
+  "name": "ski-nadja-rental",
+  "version": "1.0.0",
+  "description": "Ski Nadja Rental — local server with SQLite storage",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "dependencies": {
+    "better-sqlite3": "^9.6.0",
+    "express": "^4.19.2"
+  }
+}
