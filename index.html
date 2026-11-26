@@ -57,7 +57,7 @@
       --gradient-purple: linear-gradient(135deg, #af52de 0%, #c084fc 100%);
       --gradient-pink: linear-gradient(135deg, #ff2d55 0%, #ff8fb3 100%);
       --gradient-orange: linear-gradient(135deg, #ff9500 0%, #ffd080 100%);
-      --gradient-green: linear-gradient(135deg, #34c759 0%, #8be3a7 100%);
+      --gradient-green: linear-gradient(135deg, #589528 0%, #93da69 100%);
       --gradient-cyan: linear-gradient(135deg, #5ac8fa 0%, #7de7e7 100%);
 
       /* 5. Unified Radii (Cohesive rounded corners matching buttons) */
@@ -460,7 +460,7 @@
     }
 
     .btn-success {
-      background: var(--gradient-green);
+      background: var(--gradient-blue);
       color: #ffffff;
       border: none;
       box-shadow: 0 2px 8px rgba(52, 199, 89, 0.25);
@@ -472,9 +472,8 @@
     }
 
     .btn-danger {
-      background-color: color-mix(in srgb, var(--color-text) 5%, var(--color-surface-secondary));
+      background-color: red;
       color: #ffffff;
-      border: 1px solid red;
       box-shadow: 0 2px 8px rgba(255, 59, 48, 0.25);
     }
 
@@ -795,26 +794,19 @@
       }
     }
 
-    /* Category Filter Chips */
+    /* Category Filter Chips — 3x3 Grid on Mobile, Wrapping Pills on Desktop */
     .chips-row {
-      display: flex;
-      align-items: center;
-      gap: var(--space-2);
-      overflow-x: auto;
-      padding-bottom: var(--space-2);
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
       margin-bottom: var(--space-3);
-      -webkit-overflow-scrolling: touch;
-      scrollbar-width: none;
-    }
-
-    .chips-row::-webkit-scrollbar {
-      display: none;
     }
 
     .chip {
-      padding: 8px 14px;
+      width: 100%;
+      padding: 7px 6px;
       border-radius: var(--radius-md);
-      font-size: 0.85rem;
+      font-size: 0.74rem;
       font-weight: 500;
       text-transform: uppercase;
       background-color: var(--color-surface);
@@ -823,12 +815,32 @@
       cursor: pointer;
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      justify-content: center;
+      gap: 4px;
       white-space: nowrap;
-      min-height: 40px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-height: 38px;
       transition: var(--transition);
       user-select: none;
       box-shadow: var(--shadow-sm);
+    }
+
+    @media (min-width: 640px) {
+      .chips-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+      }
+
+      .chip {
+        width: auto;
+        padding: 8px 14px;
+        font-size: 0.85rem;
+        gap: 6px;
+        min-height: 40px;
+      }
     }
 
     .chip:hover {
@@ -898,7 +910,9 @@
       }
     }
 
-    .rental-card {
+    .rental-card,
+    #rentals-mobile-list .data-card {
+      background: var(--color-surface);
       background-color: var(--color-surface);
       border: 1px solid var(--color-border);
       border-radius: var(--radius-lg);
@@ -906,17 +920,20 @@
       display: flex;
       flex-direction: column;
       justify-content: space-between;
+      gap: 0;
       box-shadow: var(--shadow-sm);
       position: relative;
       transition: var(--transition);
     }
 
-    .rental-card:hover {
+    .rental-card:hover,
+    #rentals-mobile-list .data-card:hover {
       box-shadow: var(--shadow-md);
       border-color: var(--color-border-hover);
     }
 
-    .rental-card.overdue {
+    .rental-card.overdue,
+    #rentals-mobile-list .data-card.overdue {
       border: 1px solid rgba(255, 59, 48, 0.4);
       background: color-mix(in srgb, var(--color-red) 3%, var(--color-surface));
       box-shadow: 0 4px 16px rgba(255, 59, 48, 0.08);
@@ -957,7 +974,8 @@
       margin: var(--space-2) 0;
     }
 
-    .rental-card.overdue .rental-timer {
+    .rental-card.overdue .rental-timer,
+    #rentals-mobile-list .data-card.overdue .rental-timer {
       color: var(--color-red);
     }
 
@@ -1011,15 +1029,22 @@
     }
 
     .data-card {
-      background: var(--color-surface);
+      background: linear-gradient(180deg, var(--color-surface) 0%, #f7f9fc 65%, #edf3fc 100%);
       border: 1px solid var(--color-border);
+      border-bottom-color: rgba(0, 122, 255, 0.16);
       border-radius: var(--radius-lg);
       padding: var(--space-4);
-      box-shadow: var(--shadow-sm);
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04), 0 6px 14px rgba(0, 122, 255, 0.04);
       display: flex;
       flex-direction: column;
       gap: var(--space-2);
       transition: var(--transition);
+    }
+
+    [data-theme="dark"] .data-card {
+      background: linear-gradient(180deg, var(--color-surface) 0%, #22252b 65%, #1e2736 100%);
+      border-bottom-color: rgba(41, 151, 255, 0.24);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45), 0 6px 16px rgba(0, 0, 0, 0.25);
     }
 
     .data-card:hover {
@@ -1110,8 +1135,9 @@
     .modal-backdrop {
       position: fixed;
       inset: 0;
-      width: 100vw;
+      width: 100%;
       height: 100vh;
+      height: 100dvh;
       background-color: rgba(0, 0, 0, 0.45);
       backdrop-filter: blur(16px);
       -webkit-backdrop-filter: blur(16px);
@@ -1119,7 +1145,7 @@
       display: none;
       align-items: flex-end;
       justify-content: center;
-      padding: 0;
+      padding: var(--space-3) var(--space-2) 0;
     }
 
     .modal-backdrop.open {
@@ -1128,17 +1154,18 @@
 
     .modal-box {
       background-color: var(--color-surface);
-      border-top: 1px solid var(--color-border);
-      border-radius: 24px 24px 0 0;
+      border: 1px solid var(--color-border);
+      border-radius: 24px;
       width: 100%;
-      max-height: 94vh;
-      max-height: calc(100dvh - 20px);
+      margin-bottom: calc(var(--bottom-nav-height) + var(--safe-bottom) + var(--space-2));
+      max-height: calc(100vh - var(--bottom-nav-height) - var(--safe-bottom) - var(--space-6));
+      max-height: calc(100dvh - var(--bottom-nav-height) - var(--safe-bottom) - var(--space-6));
       overflow-y: auto;
       box-shadow: 0 -8px 40px rgba(0, 0, 0, 0.28);
       display: flex;
       flex-direction: column;
       animation: sheetUp 0.28s var(--ease-emphasized);
-      padding-bottom: var(--safe-bottom);
+      padding-bottom: 0;
       position: relative;
     }
 
@@ -1162,6 +1189,9 @@
         border: 1px solid var(--color-border);
         border-radius: var(--radius-xl);
         max-width: 680px;
+        margin-bottom: 0;
+        max-height: calc(100vh - var(--space-10));
+        max-height: calc(100dvh - var(--space-10));
         box-shadow: var(--shadow-lg);
         animation: modalFade 0.22s var(--ease-standard);
         padding-bottom: 0;
@@ -1190,6 +1220,8 @@
       top: 0;
       background: var(--color-surface);
       z-index: 10;
+      box-shadow: 0 15px 30px rgba(0, 0, 0, 0.25);
+
     }
 
     @media (max-width: 639px) {
@@ -1245,7 +1277,7 @@
     }
 
     .modal-footer {
-      padding: var(--space-3) var(--space-5) calc(var(--space-3) + var(--safe-bottom));
+      padding: var(--space-3) var(--space-5);
       border-top: 1px solid var(--color-border);
       display: flex;
       align-items: center;
@@ -1255,6 +1287,8 @@
       position: sticky;
       bottom: 0;
       z-index: 10;
+      box-shadow: 0 -15px 30px rgba(0, 0, 0, 0.25);
+
     }
 
     .modal-footer .btn,
@@ -1726,7 +1760,7 @@
     <!-- VIEW: DASHBOARD -->
     <div id="view-dashboard" class="page-view">
       <!-- Quick Top Metrics -->
-      <div class="metrics-grid">
+      <!-- <div class="metrics-grid">
         <div class="metric-card">
           <div class="metric-icon" style="background-color: var(--primary-light); color: var(--primary);">⏱</div>
           <div class="metric-value" id="dash-active-count">0</div>
@@ -1742,13 +1776,13 @@
           <div class="metric-value" id="dash-overdue-count" style="color: var(--danger);">0</div>
           <h4>Доцнења</h4>
         </div>
-      </div>
+      </div> -->
 
       <!-- Live Active Rentals Section -->
       <div class="card">
         <div class="card-header">
           <h2 class="card-title">
-            <span>🔴</span> Активни (Тајмер во живо)
+            <span>🔴</span> АКТИВНИ ИЗНАЈМУВАЊА
           </h2>
         </div>
 
@@ -1789,14 +1823,6 @@
       <div class="card">
         <div class="card-header">
           <h2 class="card-title"><span>⏱</span> Сите изнајмувања</h2>
-          <div style="display: flex; gap: 0.4rem; flex-wrap: wrap;">
-            <button class="btn btn-secondary btn-sm" onclick="exportRentalsCSV()">
-              <span>📥</span> CSV
-            </button>
-            <button class="btn btn-danger btn-sm" onclick="clearRentalsData()">
-              <span>🗑️</span> Исчисти изнајмувања
-            </button>
-          </div>
         </div>
 
         <div class="tab-nav">
@@ -1815,7 +1841,7 @@
               oninput="renderRentalsTable()">
           </div>
           <select class="form-select" id="rentals-pay-filter" onchange="renderRentalsTable()">
-            <option value="all">Сите плаќања</option>
+            <option value="all">СИТЕ [Платени & Неплатени]</option>
             <option value="paid">Платени</option>
             <option value="unpaid">Ненаплатени</option>
           </select>
@@ -1832,7 +1858,7 @@
               <tr>
                 <th>Р. бр.</th>
                 <th>Клиент & Телефон</th>
-                <th>Членска картичка</th>
+                <th>Rental Card</th>
                 <th>Изнајмена опрема</th>
                 <th>Почеток</th>
                 <th>Враќање / Рок</th>
@@ -1859,16 +1885,10 @@
               <span>+</span> ОПРЕМА
             </button>
             <button class="btn btn-secondary btn-sm" onclick="openBulkAddModal()">
-              <span>⚡</span> Групно
+              <span>⚡</span> Групно Додавање
             </button>
             <button class="btn btn-secondary btn-sm" onclick="openBulkPriceModal()">
               <span>💰</span> Цени
-            </button>
-            <button class="btn btn-secondary btn-sm" onclick="exportEquipmentCSV()">
-              <span>📥</span> CSV
-            </button>
-            <button class="btn btn-danger btn-sm" onclick="clearEquipmentData()">
-              <span>🗑️</span> Исчисти опрема
             </button>
           </div>
         </div>
@@ -1936,12 +1956,6 @@
           <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
             <button class="btn btn-primary btn-sm" onclick="openNewClientModal()">
               <span>+</span> Нов клиент
-            </button>
-            <button class="btn btn-secondary btn-sm" onclick="exportClientsCSV()">
-              <span>📥</span> CSV
-            </button>
-            <button class="btn btn-danger btn-sm" onclick="clearClientsData()">
-              <span>🗑️</span> Исчисти клиенти
             </button>
           </div>
         </div>
@@ -2138,10 +2152,10 @@
 
         <hr style="border: 0; border-top: 1px solid var(--surface-border); margin: 1.5rem 0;">
 
-        <h3 class="card-title" style="margin-bottom: 0.5rem;"><span>📥</span> Увоз од Google Sheets (CSV)</h3>
+        <h3 class="card-title" style="margin-bottom: 0.5rem;"><span>📥</span> Import од Google Sheets (CSV)</h3>
         <div style="display:flex; flex-direction:column; gap: 0.75rem; margin-bottom: 1.5rem;">
           <input type="file" id="csv-file-input" accept=".csv" class="form-input">
-          <button class="btn btn-primary" onclick="importFromCSV()">Увези од CSV</button>
+          <button class="btn btn-primary" onclick="importFromCSV()">Импорт од CSV</button>
         </div>
 
         <hr style="border: 0; border-top: 1px solid var(--surface-border); margin: 1.5rem 0;">
@@ -2149,7 +2163,7 @@
         <h3 class="card-title" style="margin-bottom: 0.75rem;"><span>💾</span> Резервна копија (Backup)</h3>
         <div style="display: flex; flex-direction: column; gap: 0.6rem;">
           <button class="btn btn-secondary" onclick="exportFullBackupJSON()">
-            <span>⬇️</span> Преземи бекап (JSON)
+            <span>⬇️</span> Зачувај бекап (JSON)
           </button>
 
           <label class="btn btn-secondary" style="cursor: pointer;">
@@ -2165,7 +2179,31 @@
           </button>
 
           <button class="btn btn-danger btn-sm" style="margin-top: 0.5rem;" onclick="resetAllData()">
-            <span>⚠️</span> Исчисти ги сите податоци
+            <span>⚠️</span> ИЗБРИШИ ги сите податоци
+          </button>
+        </div>
+
+        <hr style="border: 0; border-top: 1px solid var(--surface-border); margin: 1.5rem 0;">
+
+        <h3 class="card-title" style="margin-bottom: 0.75rem;"><span>🛠️</span> Management</h3>
+        <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 0.6rem;">
+          <button class="btn btn-secondary btn-sm" onclick="exportRentalsCSV()">
+            <span>📥</span> Export Изнајмувања (CSV)
+          </button>
+          <button class="btn btn-secondary btn-sm" onclick="exportEquipmentCSV()">
+            <span>📥</span> Export Опрема (CSV)
+          </button>
+          <button class="btn btn-secondary btn-sm" onclick="exportClientsCSV()">
+            <span>📥</span> Export Клиенти (CSV)
+          </button>
+          <button class="btn btn-danger btn-sm" onclick="clearRentalsData()">
+            <span>⚠️</span> ИЗБРИШИ изнајмувања
+          </button>
+          <button class="btn btn-danger btn-sm" onclick="clearEquipmentData()">
+            <span>⚠️</span> ИЗБРИШИ опрема
+          </button>
+          <button class="btn btn-danger btn-sm" onclick="clearClientsData()">
+            <span>⚠️</span> ИЗБРИШИ клиенти
           </button>
         </div>
       </div>
@@ -2229,11 +2267,16 @@
               </div>
               <div class="form-group">
                 <label>Број на картичка</label>
-                <input type="text" class="form-input" id="nr-new-card" placeholder="VIP-101">
+                <input type="text" class="form-input" id="nr-new-card" placeholder="Внеси членска карта">
               </div>
             </div>
             <button class="btn btn-primary btn-sm" style="margin-top: 0.5rem; width:100%;"
               onclick="saveInlineNewClient()">Зачувај клиент</button>
+          </div>
+
+          <div class="form-group" style="margin-top: 0.4rem;">
+            <label>Rental Card</label>
+            <input type="text" class="form-input" id="nr-rental-card" placeholder="Внеси Rental Card...">
           </div>
         </div>
 
@@ -2255,12 +2298,13 @@
             </div>
           </div>
 
+          <label style="font-size: 1.05rem; font-weight: 700; color: var(--text);">ДОСТАПНА Опрема:</label>
           <div id="nr-available-equip-list"
-            style="display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 0.4rem; max-height: 160px; overflow-y: auto; border: 1px solid var(--surface-border); border-radius: var(--radius-sm); padding: 0.4rem; background: var(--bg);">
+            style="display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 0.4rem; border: 1px solid var(--surface-border); border-radius: var(--radius-sm); padding: 0.4rem; background: var(--bg);">
           </div>
 
-          <label style="margin-top: 0.5rem; font-size: 0.8rem; font-weight: 600; color: var(--text-muted);">
-            Избрани парчиња (<span id="nr-selected-count">0</span>):
+          <label style="margin-top: 0.5rem; font-size: 1.05rem; font-weight: 700; color: var(--text);">
+            ИЗБРАНА Опрема: (<span id="nr-selected-count">0</span>):
           </label>
           <div id="nr-selected-items-table"
             style="border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface);">
@@ -2578,7 +2622,7 @@
           </div>
           <div class="form-group">
             <label>Членска картичка</label>
-            <input type="text" class="form-input" id="cl-card" placeholder="VIP-102">
+            <input type="text" class="form-input" id="cl-card" placeholder="Внеси членска карта">
           </div>
         </div>
 
@@ -2966,8 +3010,8 @@
       db.isInitialized = true;
       db.collectedCsvClientsImported = true;
       db.clients = [
-        { id: 'c1', firstName: 'Александар', lastName: 'Петров', phone: '070123456', cardNumber: 'VIP-101', notes: '', createdAt: Date.now() - 86400000 },
-        { id: 'c2', firstName: 'Марија', lastName: 'Иванова', phone: '071987654', cardNumber: 'CL-202', notes: '', createdAt: Date.now() - 43200000 },
+        { id: 'c1', firstName: 'Александар', lastName: 'Петров', phone: '070123456', cardNumber: '', notes: '', createdAt: Date.now() - 86400000 },
+        { id: 'c2', firstName: 'Марија', lastName: 'Иванова', phone: '071987654', cardNumber: '', notes: '', createdAt: Date.now() - 43200000 },
         ...COLLECTED_CSV_CLIENTS.map(sc => ({
           id: sc.id,
           firstName: sc.firstName,
@@ -3023,7 +3067,8 @@
           id: 'r_1001',
           rentalNumber: 1001,
           clientId: 'c1',
-          clientSnapshot: { firstName: 'Александар', lastName: 'Петров', phone: '070123456', cardNumber: 'VIP-101' },
+          clientSnapshot: { firstName: 'Александар', lastName: 'Петров', phone: '070123456', cardNumber: '' },
+          rentalCard: '',
           startTime: startTime,
           expectedReturnTime: expectedTime.getTime(),
           actualReturnTime: null,
@@ -3099,6 +3144,83 @@
       renderEquipmentTable();
     }
 
+    function buildRentalCardHtml(r, now, cardClass = 'rental-card') {
+      const isCompleted = r.status === 'completed';
+      const isOverdue = !isCompleted && now > r.expectedReturnTime;
+      const expDate = new Date(r.expectedReturnTime);
+      const expFormatted = `${expDate.getHours().toString().padStart(2, '0')}:${expDate.getMinutes().toString().padStart(2, '0')}`;
+      const durationMs = isCompleted ? ((r.actualReturnTime || now) - r.startTime) : (now - r.startTime);
+      const returnedDateStr = r.actualReturnTime
+        ? `${new Date(r.actualReturnTime).toLocaleDateString('mk-MK')} ${new Date(r.actualReturnTime).getHours().toString().padStart(2, '0')}:${new Date(r.actualReturnTime).getMinutes().toString().padStart(2, '0')}`
+        : '';
+
+      return `
+        <div class="${cardClass} ${isOverdue ? 'overdue' : ''}">
+          <div>
+            <div class="data-card-header">
+              <div>
+                <strong style="font-size:1rem; color:var(--primary); cursor:pointer;" onclick="openClientDetailsModal('${r.clientId}')">${escapeHtml(r.clientSnapshot.firstName)} ${escapeHtml(r.clientSnapshot.lastName)}</strong>
+                <div style="font-size:0.8rem; color:var(--text-muted);">📞 ${escapeHtml(r.clientSnapshot.phone || '')} ${r.clientSnapshot.cardNumber ? '| 💳 ' + escapeHtml(r.clientSnapshot.cardNumber) : ''}</div>
+              </div>
+              ${r.rentalCard ? `<span class="badge badge-primary">🏷️ ${escapeHtml(r.rentalCard)}</span>` : ''}
+              <span class="badge badge-gray" style="display: none;">#${r.rentalNumber}</span>
+            </div>
+
+            <div class="rental-timer" ${isCompleted ? '' : `data-start="${r.startTime}"`}>
+              <span>⏱</span>
+              <span class="timer-text">${formatDuration(durationMs)}</span>
+            </div>
+
+            <div style="font-size: 0.8rem; color: ${isOverdue ? 'var(--danger)' : 'var(--text-muted)'}; margin-bottom: 0.4rem; font-weight: ${isOverdue ? '700' : '500'};">
+              ${isCompleted ? `✅ Вратено: ${returnedDateStr}` : (isOverdue ? `⚠️ РОКОТ Е ПОМИНАТ: ${expFormatted}` : `📅 Рок: ${expFormatted}`)}
+            </div>
+
+            <div class="rental-items-list">
+              ${(r.items || []).map(item => `
+                <div class="rental-item-row ${item.returned ? 'item-returned' : ''}">
+                  <span>${CATEGORIES[item.category]?.icon || '🎿'} <strong>${escapeHtml(item.code)}</strong> (${escapeHtml(item.size)})</span>
+                  ${item.returned ? '<span class="badge badge-success">Вратено</span>' : '<span class="badge badge-danger">Изнајмено</span>'}
+                </div>
+              `).join('')}
+            </div>
+
+            ${r.notes ? `
+              <div style="margin-top: var(--space-2);">
+                <div style="font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; color: var(--color-text); margin-bottom: 3px;">Забелешка:</div>
+                <div style="font-size: 0.82rem; color: var(--color-red);  ">
+                  ${escapeHtml(r.notes)}
+                </div>
+              </div>
+            ` : ''}
+          </div>
+
+          <div class="rental-card-footer">
+            <div style="display: none;">
+              <div class="payment-status">
+                ДОЛГ: ${!r.isPaid ? r.totalAmount.toFixed(1) : 0}${getCurrencySymbol()}
+              </div>
+            </div>
+
+            <div style="display:flex; gap: 0.35rem; margin-left: auto; flex-wrap: wrap;">
+              ${!isCompleted ? `
+                <button class="btn btn-success btn-sm" onclick="openReturnModal('${r.id}')">
+                  <span>📥</span> Врати
+                </button>
+              ` : ''}
+              ${!r.isPaid ? `
+                <button class="btn btn-primary btn-sm" onclick="quickMarkPaid('${r.id}')">
+                  <span>💳</span> Наплати
+                </button>
+              ` : ''}
+              <button class="btn btn-secondary btn-sm" onclick="openClientDetailsModal('${r.clientId}')">
+                👤
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
     // DASHBOARD RENDERING
     function renderDashboard() {
       const query = (document.getElementById('dash-search')?.value || '').toLowerCase().trim();
@@ -3121,9 +3243,12 @@
         .filter(r => r.isPaid && r.paidAt && r.paidAt >= todayStart.getTime())
         .reduce((sum, r) => sum + (r.totalAmount || 0), 0);
 
-      document.getElementById('dash-active-count').textContent = activeRentals.length;
-      document.getElementById('dash-items-out').textContent = itemsOutCount;
-      document.getElementById('dash-overdue-count').textContent = overdueCount;
+      //      <!-- Quick Top Metrics -->
+      // document.getElementById('dash-active-count').textContent = activeRentals.length;
+      // document.getElementById('dash-items-out').textContent = itemsOutCount;
+      // document.getElementById('dash-overdue-count').textContent = overdueCount;
+
+
       const revEl = document.getElementById('dash-today-rev');
       if (revEl) revEl.textContent = todayRevenue.toFixed(1) + getCurrencySymbol();
 
@@ -3133,7 +3258,7 @@
         if (statusFilter === 'unpaid' && r.isPaid) return false;
 
         if (query) {
-          const matchClient = (r.clientSnapshot.firstName + ' ' + r.clientSnapshot.lastName + ' ' + r.clientSnapshot.phone + ' ' + (r.clientSnapshot.cardNumber || '')).toLowerCase().includes(query);
+          const matchClient = (r.clientSnapshot.firstName + ' ' + r.clientSnapshot.lastName + ' ' + r.clientSnapshot.phone + ' ' + (r.clientSnapshot.cardNumber || '') + ' ' + (r.rentalCard || '')).toLowerCase().includes(query);
           const matchItems = (r.items || []).some(i => (i.code + ' ' + i.name + ' ' + i.size).toLowerCase().includes(query));
           return matchClient || matchItems;
         }
@@ -3160,62 +3285,7 @@
           </div>
         `;
       } else {
-        container.innerHTML = filtered.map(r => {
-          const isOverdue = now > r.expectedReturnTime;
-          const expDate = new Date(r.expectedReturnTime);
-          const expFormatted = `${expDate.getHours().toString().padStart(2, '0')}:${expDate.getMinutes().toString().padStart(2, '0')}`;
-
-          return `
-            <div class="rental-card ${isOverdue ? 'overdue' : ''}">
-              <div>
-                <div class="rental-card-top">
-                  <div>
-                    <div class="client-title">${r.clientSnapshot.firstName} ${r.clientSnapshot.lastName}</div>
-                    <div class="client-sub">
-                      <!-- <span>📞 ${r.clientSnapshot.phone}</span> -->
-                      ${r.clientSnapshot.cardNumber ? `<span class="badge badge-gray">💳 ${r.clientSnapshot.cardNumber}</span>` : ''}
-                    </div>
-                  </div>
-
-                  <div class="rental-timer" data-start="${r.startTime}">
-                    <span>⏱</span>
-                    <span class="timer-text">${formatDuration(now - r.startTime)}</span>
-                  </div>
-                </div>
-
-                <div style="font-size: 0.8rem; color: ${isOverdue ? 'var(--danger)' : 'var(--text-muted)'}; margin-bottom: 0.4rem; font-weight: ${isOverdue ? '700' : '500'};">
-                  ${isOverdue ? '⚠️ РОКОТ Е ПОМИНАТ: ' : '📅 Рок: '} ${expFormatted}
-                </div>
-
-                <div class="rental-items-list">
-                  ${(r.items || []).map(item => `
-                    <div class="rental-item-row ${item.returned ? 'item-returned' : ''}">
-                      <span>${CATEGORIES[item.category]?.icon || '🎿'} <strong>${item.code}</strong> (${item.size})</span>
-                      ${item.returned ? '<span class="badge badge-success">Вратено</span>' : '<span class="badge badge-danger">Изнајмено</span>'}
-                    </div>
-                  `).join('')}
-                </div>
-              </div>
-
-              <div class="rental-card-footer">
-                <div>
-                  <div class="payment-status">
-                    ДОЛГ: ${!r.isPaid ? r.totalAmount.toFixed(1) : 0}${getCurrencySymbol()}
-                  </div>
-                </div>
-
-                <div style="display:flex; gap: 0.35rem;">
-                  <button class="btn btn-success btn-sm" onclick="openReturnModal('${r.id}')">
-                    <span>📥</span> Врати
-                  </button>
-                  <button class="btn btn-secondary btn-sm" onclick="openClientDetailsModal('${r.clientId}')">
-                    👤
-                  </button>
-                </div>
-              </div>
-            </div>
-          `;
-        }).join('');
+        container.innerHTML = filtered.map(r => buildRentalCardHtml(r, now, 'rental-card')).join('');
       }
 
       const stockContainer = document.getElementById('dash-category-stock');
@@ -3264,7 +3334,7 @@
         if (payFilter === 'unpaid' && r.isPaid) return false;
 
         if (query) {
-          const matchClient = (r.clientSnapshot.firstName + ' ' + r.clientSnapshot.lastName + ' ' + r.clientSnapshot.phone + ' ' + (r.clientSnapshot.cardNumber || '')).toLowerCase().includes(query);
+          const matchClient = (r.clientSnapshot.firstName + ' ' + r.clientSnapshot.lastName + ' ' + r.clientSnapshot.phone + ' ' + (r.clientSnapshot.cardNumber || '') + ' ' + (r.rentalCard || '')).toLowerCase().includes(query);
           const matchNumber = ('#' + r.rentalNumber).includes(query);
           const matchItems = (r.items || []).some(i => (i.code + ' ' + i.name + ' ' + i.size).toLowerCase().includes(query));
           return matchClient || matchNumber || matchItems;
@@ -3284,48 +3354,8 @@
       }
 
       if (mobContainer) {
-        mobContainer.innerHTML = list.map(r => {
-          const start = new Date(r.startTime);
-          const startStr = `${start.toLocaleDateString('mk-MK')} ${start.getHours().toString().padStart(2, '0')}:${start.getMinutes().toString().padStart(2, '0')}`;
-          const itemsBadgeStr = (r.items || []).map(i => `
-            <span class="badge ${i.returned ? 'badge-gray' : 'badge-primary'}" style="margin:2px;">
-              ${CATEGORIES[i.category]?.icon || '🎿'} ${i.code} (${i.size})
-            </span>
-          `).join('');
-
-          return `
-            <div class="data-card">
-              <div class="data-card-header">
-                <div>
-                  <strong style="font-size:1rem;">${r.clientSnapshot.firstName} ${r.clientSnapshot.lastName}</strong>
-                  <div style="font-size:0.8rem; color:var(--text-muted);">📞 ${r.clientSnapshot.phone} ${r.clientSnapshot.cardNumber ? '| 💳 ' + r.clientSnapshot.cardNumber : ''}</div>
-                </div>
-                <span class="badge badge-gray">#${r.rentalNumber}</span>
-              </div>
-
-              <div>${itemsBadgeStr}</div>
-
-              <div class="data-card-row">
-                <span style="color:var(--text-muted);">Почеток:</span>
-                <span>${startStr}</span>
-              </div>
-
-              <div class="data-card-row" style="align-items:center;">
-                <span style="font-size:1.1rem; font-weight:800;">${r.totalAmount.toFixed(1)}${getCurrencySymbol()}</span>
-                <span class="badge ${r.isPaid ? 'badge-success' : 'badge-warning'}">${r.isPaid ? 'Платено' : 'Ненаплатено'}</span>
-              </div>
-
-              <div class="data-card-actions">
-                ${(r.status === 'active' || r.status === 'partially_returned') ? `
-                  <button class="btn btn-success btn-sm" onclick="openReturnModal('${r.id}')">Врати опрема</button>
-                ` : ''}
-                ${!r.isPaid ? `
-                  <button class="btn btn-primary btn-sm" onclick="quickMarkPaid('${r.id}')">Наплати</button>
-                ` : ''}
-              </div>
-            </div>
-          `;
-        }).join('');
+        const now = Date.now();
+        mobContainer.innerHTML = list.map(r => buildRentalCardHtml(r, now, 'data-card')).join('');
       }
 
       if (deskTbody) {
@@ -3345,8 +3375,8 @@
           return `
             <tr>
               <td><strong>#${r.rentalNumber}</strong></td>
-              <td><strong>${r.clientSnapshot.firstName} ${r.clientSnapshot.lastName}</strong><br><span style="color:var(--text-muted); font-size:0.8rem;">${r.clientSnapshot.phone}</span></td>
-              <td>${r.clientSnapshot.cardNumber || '-'}</td>
+              <td><strong style="color:var(--primary); cursor:pointer;" onclick="openClientDetailsModal('${r.clientId}')">${r.clientSnapshot.firstName} ${r.clientSnapshot.lastName}</strong><br><span style="color:var(--text-muted); font-size:0.8rem;">${r.clientSnapshot.phone}</span></td>
+              <td>${r.rentalCard ? `<span class="badge badge-primary">🏷️ ${escapeHtml(r.rentalCard)}</span>` : '-'}</td>
               <td>${itemsBadgeStr}</td>
               <td>${startStr}</td>
               <td>${endStr}</td>
@@ -3725,7 +3755,7 @@
               <div class="data-card-actions">
                 <button class="btn btn-secondary btn-sm" onclick="openClientDetailsModal('${c.id}')">📜 Историја</button>
                 <button class="btn btn-secondary btn-sm" onclick="editClientItem('${c.id}')">✏️</button>
-                <button class="btn btn-danger btn-sm" onclick="deleteClientItem('${c.id}')">❌</button>
+                <button class="btn btn-danger btn-sm" onclick="deleteClientItem('${c.id}')">🗑️</button>
               </div>
             </div>
           `;
@@ -3750,7 +3780,7 @@
                 <div style="display:flex; gap:0.3rem;">
                   <button class="btn btn-secondary btn-sm" onclick="openClientDetailsModal('${c.id}')">📜</button>
                   <button class="btn btn-secondary btn-sm" onclick="editClientItem('${c.id}')">✏️</button>
-                  <button class="btn btn-danger btn-sm" onclick="deleteClientItem('${c.id}')">❌</button>
+                  <button class="btn btn-danger btn-sm" onclick="deleteClientItem('${c.id}')">🗑️</button>
                 </div>
               </td>
             </tr>
@@ -3964,6 +3994,7 @@
 
       document.getElementById('nr-pay-status').value = 'unpaid';
       document.getElementById('nr-pay-method-group').style.display = 'none';
+      document.getElementById('nr-rental-card').value = '';
       document.getElementById('nr-notes').value = '';
       document.getElementById('nr-currency-label').textContent = getCurrencySymbol();
 
@@ -4220,6 +4251,7 @@
       const totalAmount = parseFloat(document.getElementById('nr-total-amount').value) || 0;
       const isPaid = document.getElementById('nr-pay-status').value === 'paid';
       const paymentMethod = isPaid ? document.getElementById('nr-pay-method').value : null;
+      const rentalCard = document.getElementById('nr-rental-card').value.trim();
       const notes = document.getElementById('nr-notes').value.trim();
 
       const rentalNum = (db.rentals.length > 0 ? Math.max(...db.rentals.map(r => r.rentalNumber || 1000)) + 1 : 1001);
@@ -4235,6 +4267,7 @@
           phone: client.phone,
           cardNumber: client.cardNumber
         },
+        rentalCard: rentalCard,
         startTime: startTime,
         expectedReturnTime: expectedTime,
         actualReturnTime: null,

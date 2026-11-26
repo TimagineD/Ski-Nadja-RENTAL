@@ -106,9 +106,16 @@ db.exec(`
     paidAt             INTEGER,
     paymentMethod      TEXT,
     notes              TEXT NOT NULL DEFAULT '',
+    rentalCard         TEXT NOT NULL DEFAULT '',
     items              TEXT NOT NULL DEFAULT '[]'
   );
 `);
+
+// Ensure new columns exist on existing databases
+const rentalCols = db.prepare('PRAGMA table_info(rentals)').all().map(c => c.name);
+if (!rentalCols.includes('rentalCard')) {
+  db.exec("ALTER TABLE rentals ADD COLUMN rentalCard TEXT NOT NULL DEFAULT ''");
+}
 
 // ─── Row Mappers ──────────────────────────────────────────────────────────────
 
@@ -162,6 +169,7 @@ function rowToRental(row) {
     paidAt: row.paidAt ?? null,
     paymentMethod: row.paymentMethod ?? null,
     notes: row.notes || '',
+    rentalCard: row.rentalCard || '',
     items,
   };
 }
@@ -259,9 +267,9 @@ const replaceState = transaction((state) => {
   db.prepare('DELETE FROM rentals').run();
   const insRental = db.prepare(`
     INSERT OR REPLACE INTO rentals
-      (id, rentalNumber, clientId, clientSnapshot, startTime, expectedReturnTime, actualReturnTime, status, totalAmount, isPaid, paidAt, paymentMethod, notes, items)
+      (id, rentalNumber, clientId, clientSnapshot, startTime, expectedReturnTime, actualReturnTime, status, totalAmount, isPaid, paidAt, paymentMethod, notes, rentalCard, items)
     VALUES
-      (@id, @rentalNumber, @clientId, @clientSnapshot, @startTime, @expectedReturnTime, @actualReturnTime, @status, @totalAmount, @isPaid, @paidAt, @paymentMethod, @notes, @items)
+      (@id, @rentalNumber, @clientId, @clientSnapshot, @startTime, @expectedReturnTime, @actualReturnTime, @status, @totalAmount, @isPaid, @paidAt, @paymentMethod, @notes, @rentalCard, @items)
   `);
   for (const r of (state.rentals || [])) {
     insRental.run({
@@ -278,6 +286,7 @@ const replaceState = transaction((state) => {
       paidAt: r.paidAt ?? null,
       paymentMethod: r.paymentMethod ?? r.payMethod ?? null,
       notes: r.notes ?? r.note ?? '',
+      rentalCard: r.rentalCard || '',
       items: JSON.stringify(r.items || []),
     });
   }
