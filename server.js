@@ -89,9 +89,9 @@ app.use(express.json({ limit: '50mb' }));
 // Serve the app files statically from project root
 app.use(express.static(ROOT, {
   index: 'index.html',
-  // Don't cache the HTML files themselves so changes are picked up
+  // Don't cache HTML, CSS, or JS files so changes are picked up immediately
   setHeaders(res, filePath) {
-    if (filePath.endsWith('.html')) {
+    if (/\.(html|css|js)$/i.test(filePath)) {
       res.setHeader('Cache-Control', 'no-cache');
     }
   }
