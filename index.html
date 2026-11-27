@@ -208,9 +208,6 @@
             <button class="btn btn-primary btn-sm" onclick="openNewEquipmentModal()">
               <span>+</span> ОПРЕМА
             </button>
-            <button class="btn btn-secondary btn-sm" onclick="openBulkAddModal()">
-              <span>⚡</span> Групно Додавање
-            </button>
             <button class="btn btn-secondary btn-sm" onclick="openBulkPriceModal()">
               <span>💰</span> Цени
             </button>
@@ -226,7 +223,7 @@
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                 d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
             </svg>
-            <input type="text" class="search-input" id="equip-search" placeholder="Пребарај код, модел, големина..."
+            <input type="text" class="search-input" id="equip-search" placeholder="Пребарај категорија, забелешка..."
               oninput="renderEquipmentTable()">
           </div>
 
@@ -236,10 +233,6 @@
               <option value="available">🟢 Достапни</option>
               <option value="rented">🔴 Изнајмени</option>
               <option value="disabled">⚪ Исклучени</option>
-            </select>
-
-            <select class="form-select" id="equip-size-filter" onchange="renderEquipmentTable()" style="flex:1;">
-              <option value="all">Сите големини</option>
             </select>
           </div>
         </div>
@@ -254,12 +247,12 @@
             <thead>
               <tr>
                 <th>Статус</th>
-                <th>Код / Број</th>
                 <th>Категорија</th>
-                <th>Модел / Назив</th>
-                <th>Големина</th>
+                <th>Вкупно</th>
+                <th>Изнајмени</th>
+                <th>Достапни</th>
                 <th>Цена / ден</th>
-                <th>Пати</th>
+                <th>ИЗНАЈМУВАЊА</th>
                 <th>Вклучено</th>
                 <th>Забелешка</th>
                 <th>Акции</th>
@@ -327,7 +320,8 @@
     <div id="view-payments" class="page-view" style="display: none;">
       <div class="tab-nav">
         <button class="tab-link active" id="tab-pay-list" onclick="switchPaymentsTab('list')">Евиденција</button>
-        <button class="tab-link" id="tab-pay-report" onclick="switchPaymentsTab('report')">Извештај (Report)</button>
+        <button class="tab-link" id="tab-pay-report" onclick="switchPaymentsTab('report')">Извештај
+          (Report)</button>
       </div>
 
       <div id="pay-sub-list">
@@ -608,30 +602,7 @@
 
         <div class="form-group">
           <label style="font-size: 1.05rem; font-weight: 700; color: var(--text);">2. Избор на опрема</label>
-          <div class="chips-row" id="nr-category-chips" style="margin-bottom: 0.4rem;">
-          </div>
-
-          <div style="display: flex; gap: 0.4rem; margin-bottom: 0.4rem;">
-            <div class="search-input-wrap" style="flex:1; min-width:auto;">
-              <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                  d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
-              </svg>
-              <input type="text" class="search-input" id="nr-equip-search" placeholder="Код (пр. SK-101)..."
-                oninput="filterRentalAvailableEquipment()" onkeydown="handleQuickAddEquipment(event)">
-            </div>
-          </div>
-
-          <label style="font-size: 1.05rem; font-weight: 700; color: var(--text);">ДОСТАПНА Опрема:</label>
-          <div id="nr-available-equip-list"
-            style="display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 0.4rem; border: 1px solid var(--surface-border); border-radius: var(--radius-sm); padding: 0.4rem; background: var(--bg);">
-          </div>
-
-          <label style="margin-top: 0.5rem; font-size: 1.05rem; font-weight: 700; color: var(--text);">
-            ИЗБРАНА Опрема: (<span id="nr-selected-count">0</span>):
-          </label>
-          <div id="nr-selected-items-table"
-            style="border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface);">
+          <div id="nr-gear-rows" style="display:flex; flex-direction:column; gap:0.5rem; margin-top:0.25rem;">
           </div>
         </div>
 
@@ -715,7 +686,8 @@
         <div
           style="background-color: var(--bg); border: 1px solid var(--surface-border); border-radius: var(--radius-sm); padding: 0.6rem;">
           <h4 id="ret-client-name" style="font-size: 1rem; color: var(--text);"></h4>
-          <div id="ret-rental-info" style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.2rem;"></div>
+          <div id="ret-rental-info" style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.2rem;">
+          </div>
         </div>
 
         <div id="ret-unpaid-warning"
@@ -724,9 +696,17 @@
         </div>
 
         <div class="form-group">
-          <label style="font-weight: 700; color: var(--text);">
-            Опрема што се враќа сега:
-          </label>
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:0.5rem; flex-wrap:wrap;">
+            <label style="font-weight: 700; color: var(--text);">
+              Опрема што се враќа сега:
+            </label>
+            <div style="display:flex; gap:0.35rem;">
+              <button type="button" class="btn btn-secondary btn-sm" onclick="toggleAllReturnCheckboxes(true)">✓
+                Сите</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="toggleAllReturnCheckboxes(false)">✕
+                Ниедно</button>
+            </div>
+          </div>
           <div id="ret-items-list" style="display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.4rem;">
           </div>
         </div>
@@ -735,7 +715,8 @@
           style="background-color: var(--bg); padding: 0.6rem; border-radius: var(--radius-sm); border: 1px solid var(--surface-border); align-items:center;">
           <div>
             <div style="font-size: 0.8rem; color: var(--text-muted);">Износ за наплата:</div>
-            <div style="font-size: 1.3rem; font-weight: 800; color: var(--text);" id="ret-final-amount">0 ден.</div>
+            <div style="font-size: 1.3rem; font-weight: 800; color: var(--text);" id="ret-final-amount">0
+              ден.</div>
           </div>
 
           <div class="form-group">
@@ -768,13 +749,9 @@
         <input type="hidden" id="eq-edit-id">
         <div class="form-row">
           <div class="form-group">
-            <label>Уникатен Код *</label>
-            <input type="text" class="form-input" id="eq-code" placeholder="пр. SK-101">
-          </div>
-          <div class="form-group">
             <label>Категорија *</label>
             <select class="form-select" id="eq-category">
-              <option value="skis">🎿 Скии</option>
+              <option value="skis">⛷️ Скии</option>
               <option value="board">🏂 Борд</option>
               <option value="sled">🛷 Санка</option>
               <option value="poles">🦯 Стапови</option>
@@ -782,18 +759,13 @@
               <option value="helmet">🪖 Кацига</option>
               <option value="goggles">🥽 Наочари</option>
               <option value="gloves">🧤 Раквици</option>
+              <option value="set">🎿 Сет</option>
+              <option value="suit">🧥 Одело</option>
             </select>
           </div>
-        </div>
-
-        <div class="form-row">
           <div class="form-group">
-            <label>Модел / Назив</label>
-            <input type="text" class="form-input" id="eq-name" placeholder="пр. Atomic Redster">
-          </div>
-          <div class="form-group">
-            <label>Големина *</label>
-            <input type="text" class="form-input" id="eq-size" placeholder="пр. 165 cm, 42">
+            <label>Количина (парчиња) *</label>
+            <input type="number" min="0" inputmode="numeric" class="form-input" id="eq-qty" value="10">
           </div>
         </div>
 
@@ -823,68 +795,6 @@
     </div>
   </div>
 
-  <!-- MODAL: BULK ADD EQUIPMENT -->
-  <div class="modal-backdrop" id="modal-bulk-equip">
-    <div class="modal-box">
-      <div class="modal-header">
-        <h3 class="modal-title"><span>⚡</span> Групно додавање</h3>
-        <button class="btn-icon" onclick="closeModal('modal-bulk-equip')">✕</button>
-      </div>
-      <div class="modal-body">
-        <div class="form-row">
-          <div class="form-group">
-            <label>Категорија</label>
-            <select class="form-select" id="bulk-eq-category">
-              <option value="boots">⛸️ Кондури</option>
-              <option value="skis">🎿 Скии</option>
-              <option value="board">🏂 Борд</option>
-              <option value="sled">🛷 Санка</option>
-              <option value="poles">🦯 Стапови</option>
-              <option value="helmet">🪖 Кацига</option>
-              <option value="goggles">🥽 Наочари</option>
-              <option value="gloves">🧤 Раквици</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label>Префикс на код</label>
-            <input type="text" class="form-input" id="bulk-eq-prefix" placeholder="пр. K-42">
-          </div>
-        </div>
-
-        <div class="form-row">
-          <div class="form-group">
-            <label>Почетен број</label>
-            <input type="number" inputmode="numeric" class="form-input" id="bulk-eq-start" value="1">
-          </div>
-          <div class="form-group">
-            <label>Количина</label>
-            <input type="number" inputmode="numeric" class="form-input" id="bulk-eq-count" value="5" min="1" max="50">
-          </div>
-        </div>
-
-        <div class="form-row">
-          <div class="form-group">
-            <label>Модел</label>
-            <input type="text" class="form-input" id="bulk-eq-name" placeholder="пр. Salomon Rental">
-          </div>
-          <div class="form-group">
-            <label>Големина</label>
-            <input type="text" class="form-input" id="bulk-eq-size" placeholder="пр. 42">
-          </div>
-        </div>
-
-        <div class="form-group">
-          <label>Цена по ден (ден.)</label>
-          <input type="number" step="10" inputmode="decimal" class="form-input" id="bulk-eq-price" value="300">
-        </div>
-      </div>
-      <div class="modal-footer">
-        <button class="btn btn-secondary" onclick="closeModal('modal-bulk-equip')">Откажи</button>
-        <button class="btn btn-primary" style="flex:1;" onclick="confirmBulkAddEquipment()">Генерирај</button>
-      </div>
-    </div>
-  </div>
-
   <!-- MODAL: BULK PRICE CHANGE -->
   <div class="modal-backdrop" id="modal-bulk-price">
     <div class="modal-box">
@@ -897,7 +807,7 @@
           <label>Категорија:</label>
           <select class="form-select" id="bp-category">
             <option value="all">Сите категории</option>
-            <option value="skis">🎿 Скии</option>
+            <option value="skis">⛷️ Скии</option>
             <option value="board">🏂 Борд</option>
             <option value="sled">🛷 Санка</option>
             <option value="poles">🦯 Стапови</option>
@@ -905,6 +815,8 @@
             <option value="helmet">🪖 Кацига</option>
             <option value="goggles">🥽 Наочари</option>
             <option value="gloves">🧤 Раквици</option>
+            <option value="set">🎿 Сет</option>
+            <option value="suit">🧥 Одело</option>
           </select>
         </div>
         <div class="form-group">
