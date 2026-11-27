@@ -252,7 +252,7 @@
                 <th>Изнајмени</th>
                 <th>Достапни</th>
                 <th>Цена / ден</th>
-                <th>Пати</th>
+                <th>ИЗНАЈМУВАЊА</th>
                 <th>Вклучено</th>
                 <th>Забелешка</th>
                 <th>Акции</th>
@@ -320,7 +320,8 @@
     <div id="view-payments" class="page-view" style="display: none;">
       <div class="tab-nav">
         <button class="tab-link active" id="tab-pay-list" onclick="switchPaymentsTab('list')">Евиденција</button>
-        <button class="tab-link" id="tab-pay-report" onclick="switchPaymentsTab('report')">Извештај (Report)</button>
+        <button class="tab-link" id="tab-pay-report" onclick="switchPaymentsTab('report')">Извештај
+          (Report)</button>
       </div>
 
       <div id="pay-sub-list">
@@ -685,7 +686,8 @@
         <div
           style="background-color: var(--bg); border: 1px solid var(--surface-border); border-radius: var(--radius-sm); padding: 0.6rem;">
           <h4 id="ret-client-name" style="font-size: 1rem; color: var(--text);"></h4>
-          <div id="ret-rental-info" style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.2rem;"></div>
+          <div id="ret-rental-info" style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.2rem;">
+          </div>
         </div>
 
         <div id="ret-unpaid-warning"
@@ -699,8 +701,10 @@
               Опрема што се враќа сега:
             </label>
             <div style="display:flex; gap:0.35rem;">
-              <button type="button" class="btn btn-secondary btn-sm" onclick="toggleAllReturnCheckboxes(true)">✓ Сите</button>
-              <button type="button" class="btn btn-secondary btn-sm" onclick="toggleAllReturnCheckboxes(false)">✕ Ниедно</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="toggleAllReturnCheckboxes(true)">✓
+                Сите</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="toggleAllReturnCheckboxes(false)">✕
+                Ниедно</button>
             </div>
           </div>
           <div id="ret-items-list" style="display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.4rem;">
@@ -711,7 +715,8 @@
           style="background-color: var(--bg); padding: 0.6rem; border-radius: var(--radius-sm); border: 1px solid var(--surface-border); align-items:center;">
           <div>
             <div style="font-size: 0.8rem; color: var(--text-muted);">Износ за наплата:</div>
-            <div style="font-size: 1.3rem; font-weight: 800; color: var(--text);" id="ret-final-amount">0 ден.</div>
+            <div style="font-size: 1.3rem; font-weight: 800; color: var(--text);" id="ret-final-amount">0
+              ден.</div>
           </div>
 
           <div class="form-group">

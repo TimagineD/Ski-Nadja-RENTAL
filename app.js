@@ -120,9 +120,9 @@ function formatQtyText(catKey, qty) {
   return `${n} ${n === 1 ? 'парче' : 'парчиња'}`;
 }
 
-function formatRentalItemLabel(item) {
+function formatRentalItemLabel(item, qtyOverride) {
   const cat = CATEGORIES[item.category];
-  const qty = item.quantity || 1;
+  const qty = qtyOverride !== undefined ? qtyOverride : (item.quantity || 1);
   if (cat) {
     return `${qty}x - ${cat.name.toUpperCase()}`;
   }
@@ -600,7 +600,7 @@ ${false ? `<div style="font-size: 0.8rem; color: ${isOverdue ? 'var(--danger)' :
 
     return `
               <div class="rental-item-row ${item.returned ? 'item-returned' : ''}">
-                <span style="display:inline-flex; align-items:center; gap:6px;"><span class="chip-emoji">${cat?.icon || '🎿'}</span><span><strong>${escapeHtml(textLabel)}</strong></span></span>
+                <span style="display:inline-flex; align-items:center; gap:6px;"><span class="chip-emoji">${cat?.icon || '🎿'}</span><span class="rental-item-label"><strong>${escapeHtml(textLabel)}</strong></span></span>
                 ${badgeHtml}
               </div>
             `;
@@ -850,11 +850,21 @@ function renderRentalsTable() {
       const startStr = `${start.toLocaleDateString('mk-MK')} ${start.getHours().toString().padStart(2, '0')}:${start.getMinutes().toString().padStart(2, '0')}`;
       const durationStr = r.actualReturnTime ? formatDuration(r.actualReturnTime - r.startTime) : formatDuration(Date.now() - r.startTime);
 
-      const itemsBadgeStr = (r.items || []).map(i => `
-        <span class="badge ${i.returned ? 'badge-gray' : 'badge-primary'}" style="margin:2px;">
-          ${CATEGORIES[i.category]?.icon || '🎿'} ${escapeHtml(formatRentalItemLabel(i))}
-        </span>
-      `).join('');
+      const itemsBadgeStr = (r.items || []).map(i => {
+        const icon = CATEGORIES[i.category]?.icon || '🎿';
+        const totalQty = i.quantity || 1;
+        const returnedQty = Math.min(totalQty, Math.max(0, i.returned ? totalQty : (i.returnedQuantity || 0)));
+        const remainingQty = Math.max(0, totalQty - returnedQty);
+        const renderBadge = (qty, isReturned) => `
+          <span class="badge ${isReturned ? 'rental-table-item-returned' : 'rental-table-item-rented'}" style="margin:2px;">
+            ${icon} <span class="rental-item-label">${escapeHtml(formatRentalItemLabel(i, qty))}</span>
+          </span>
+        `;
+
+        if (i.returned || remainingQty === 0) return renderBadge(totalQty, true);
+        if (returnedQty > 0) return renderBadge(returnedQty, true) + renderBadge(remainingQty, false);
+        return renderBadge(totalQty, false);
+      }).join('');
 
       return `
         <tr>

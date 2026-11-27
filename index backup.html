@@ -1,0 +1,927 @@
+<!DOCTYPE html>
+<html lang="mk">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport"
+        content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>SKI Nadja - Систем за изнајмување ски опрема</title>
+    <link rel="icon" type="image/svg+xml" href="LOGO.svg">
+    <link rel="stylesheet" href="styles.css">
+</head>
+
+<body data-theme="light">
+
+    <!-- Top Navbar -->
+    <header class="navbar">
+        <a href="#" class="brand" onclick="navigateTo('dashboard'); return false;">
+            <img src="LOGO.svg" alt="SKI Nadja" class="brand-icon">
+            <span>SKI Nadja</span>
+        </a>
+
+        <!-- Desktop Navigation Links -->
+        <nav class="desktop-nav-links">
+            <button class="desktop-nav-btn active" id="desk-nav-dashboard" onclick="navigateTo('dashboard')">
+                <span>🏠</span> Контролна табла
+            </button>
+            <button class="desktop-nav-btn" id="desk-nav-rentals" onclick="navigateTo('rentals')">
+                <span>⏱</span> Изнајмувања
+            </button>
+            <button class="desktop-nav-btn" id="desk-nav-equipment" onclick="navigateTo('equipment')">
+                <span>🎿</span> Опрема
+            </button>
+            <button class="desktop-nav-btn" id="desk-nav-clients" onclick="navigateTo('clients')">
+                <span>👤</span> Клиенти
+            </button>
+            <button class="desktop-nav-btn" id="desk-nav-payments" onclick="navigateTo('payments')">
+                <span>💳</span> Промет
+            </button>
+            <button class="desktop-nav-btn" id="desk-nav-settings" onclick="navigateTo('settings')">
+                <span>⚙</span> Поставки
+            </button>
+        </nav>
+
+        <div class="nav-actions">
+            <button class="btn btn-primary btn-sm desktop-add-btn" onclick="openNewRentalModal()">
+                <span>+</span> Ново изнајмување
+            </button>
+        </div>
+    </header>
+
+    <!-- Mobile Floating Action Button (FAB) -->
+    <button class="fab-btn" onclick="openNewRentalModal()" title="Ново изнајмување">
+        <span>+</span>
+    </button>
+
+    <!-- Bottom App Navigation Bar (Phone Optimized) -->
+    <nav class="bottom-nav">
+        <button class="bottom-nav-btn active" id="mob-nav-dashboard" onclick="navigateTo('dashboard')">
+            <span class="nav-icon">🏠</span>
+            <span>Табла</span>
+        </button>
+        <button class="bottom-nav-btn" id="mob-nav-rentals" onclick="navigateTo('rentals')">
+            <span class="nav-icon">⏱</span>
+            <span>Изнајмени</span>
+        </button>
+        <button class="bottom-nav-btn" id="mob-nav-equipment" onclick="navigateTo('equipment')">
+            <span class="nav-icon">🎿</span>
+            <span>Опрема</span>
+        </button>
+        <button class="bottom-nav-btn" id="mob-nav-clients" onclick="navigateTo('clients')">
+            <span class="nav-icon">👤</span>
+            <span>Клиенти</span>
+        </button>
+        <button class="bottom-nav-btn" id="mob-nav-payments" onclick="navigateTo('payments')">
+            <span class="nav-icon">💳</span>
+            <span>Промет</span>
+        </button>
+        <button class="bottom-nav-btn" id="mob-nav-settings" onclick="navigateTo('settings')">
+            <span class="nav-icon">⚙</span>
+            <span>Поставки</span>
+        </button>
+    </nav>
+
+    <!-- Main View Container -->
+    <main class="content">
+
+        <!-- VIEW: DASHBOARD -->
+        <div id="view-dashboard" class="page-view">
+            <!-- Quick Top Metrics -->
+            <!-- <div class="metrics-grid">
+        <div class="metric-card">
+          <div class="metric-icon" style="background-color: var(--primary-light); color: var(--primary);">⏱</div>
+          <div class="metric-value" id="dash-active-count">0</div>
+          <h4>Активни</h4>
+        </div>
+        <div class="metric-card">
+          <div class="metric-icon" style="background-color: var(--purple-bg); color: var(--purple);">🎿</div>
+          <div class="metric-value" id="dash-items-out">0</div>
+          <h4>Парчиња</h4>
+        </div>
+        <div class="metric-card">
+          <div class="metric-icon" style="background-color: var(--danger-bg); color: var(--danger);">⚠️</div>
+          <div class="metric-value" id="dash-overdue-count" style="color: var(--danger);">0</div>
+          <h4>Доцнења</h4>
+        </div>
+      </div> -->
+
+            <!-- Live Active Rentals Section -->
+            <div class="card">
+                <div class="card-header">
+                    <h2 class="card-title">
+                        <span>🔴</span> АКТИВНИ ИЗНАЈМУВАЊА
+                    </h2>
+                </div>
+
+                <div class="toolbar">
+                    <div class="search-input-wrap">
+                        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+                        </svg>
+                        <input type="text" class="search-input" id="dash-search"
+                            placeholder="Пребарај клиент, телефон, опрема..." oninput="renderDashboard()">
+                    </div>
+                    <select class="form-select" id="dash-status-filter" onchange="renderDashboard()">
+                        <option value="all">Сите активни</option>
+                        <option value="overdue">Само со поминат рок (⚠️)</option>
+                        <option value="unpaid">Само ненаплатени</option>
+                    </select>
+                </div>
+
+                <div id="dash-rentals-container" class="rentals-grid">
+                </div>
+            </div>
+
+            <!-- Stock availability -->
+            <div class="card">
+                <div class="card-header">
+                    <h3 class="card-title"><span>📊</span> Магацинска достапност</h3>
+                    <button class="btn btn-secondary btn-sm" onclick="navigateTo('equipment')">Опрема</button>
+                </div>
+                <div id="dash-category-stock"
+                    style="display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 0.75rem;">
+                </div>
+            </div>
+        </div>
+
+        <!-- VIEW: RENTALS & HISTORY -->
+        <div id="view-rentals" class="page-view" style="display: none;">
+            <div class="card">
+                <div class="card-header">
+                    <h2 class="card-title"><span>⏱</span> Сите изнајмувања</h2>
+                </div>
+
+                <div class="tab-nav">
+                    <button class="tab-link active" id="tab-rentals-active"
+                        onclick="switchRentalsTab('active')">Активни</button>
+                    <button class="tab-link" id="tab-rentals-history"
+                        onclick="switchRentalsTab('history')">Историја</button>
+                    <button class="tab-link" id="tab-rentals-all" onclick="switchRentalsTab('all')">Сите</button>
+                </div>
+
+                <div class="toolbar">
+                    <div class="search-input-wrap">
+                        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+                        </svg>
+                        <input type="text" class="search-input" id="rentals-search" placeholder="Пребарај..."
+                            oninput="renderRentalsTable()">
+                    </div>
+                    <select class="form-select" id="rentals-pay-filter" onchange="renderRentalsTable()">
+                        <option value="all">СИТЕ [Платени & Неплатени]</option>
+                        <option value="paid">Платени</option>
+                        <option value="unpaid">Ненаплатени</option>
+                    </select>
+                </div>
+
+                <!-- Mobile Card List for Rentals -->
+                <div class="mobile-card-list" id="rentals-mobile-list">
+                </div>
+
+                <!-- Desktop Table for Rentals -->
+                <div class="table-container">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Картичка</th>
+                                <th>Клиент & Телефон</th>
+                                <th>Изнајмена опрема</th>
+                                <th>Почеток</th>
+                                <th>Време</th>
+                                <th>Платено</th>
+                                <th>Акции</th>
+                            </tr>
+                        </thead>
+                        <tbody id="rentals-table-body">
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <!-- VIEW: EQUIPMENT / INVENTORY -->
+        <div id="view-equipment" class="page-view" style="display: none;">
+            <div class="card">
+                <div class="card-header">
+                    <h2 class="card-title"><span>🎿</span> Инвентар на опрема</h2>
+                    <div style="display: flex; gap: 0.4rem; flex-wrap: wrap;">
+                        <button class="btn btn-primary btn-sm" onclick="openNewEquipmentModal()">
+                            <span>+</span> ОПРЕМА
+                        </button>
+                        <button class="btn btn-secondary btn-sm" onclick="openBulkPriceModal()">
+                            <span>💰</span> Цени
+                        </button>
+                    </div>
+                </div>
+
+                <div class="chips-row" id="equip-category-chips">
+                </div>
+
+                <div class="toolbar">
+                    <div class="search-input-wrap">
+                        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+                        </svg>
+                        <input type="text" class="search-input" id="equip-search"
+                            placeholder="Пребарај категорија, забелешка..." oninput="renderEquipmentTable()">
+                    </div>
+
+                    <div style="display:flex; gap:0.5rem; width:100%;">
+                        <select class="form-select" id="equip-status-filter" onchange="renderEquipmentTable()"
+                            style="flex:1;">
+                            <option value="all">Сите статуси</option>
+                            <option value="available">🟢 Достапни</option>
+                            <option value="rented">🔴 Изнајмени</option>
+                            <option value="disabled">⚪ Исклучени</option>
+                        </select>
+                    </div>
+                </div>
+
+                <!-- Mobile Card List for Equipment -->
+                <div class="mobile-card-list" id="equip-mobile-list">
+                </div>
+
+                <!-- Desktop Table for Equipment -->
+                <div class="table-container">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Статус</th>
+                                <th>Категорија</th>
+                                <th>Вкупно</th>
+                                <th>Изнајмени</th>
+                                <th>Достапни</th>
+                                <th>Цена / ден</th>
+                                <th>Пати</th>
+                                <th>ИЗНАЈМУВАЊА</th>
+                                <th>Вклучено</th>
+                                <th>Забелешка</th>
+                                <th>Акции</th>
+                            </tr>
+                        </thead>
+                        <tbody id="equip-table-body">
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <!-- VIEW: CLIENTS -->
+        <div id="view-clients" class="page-view" style="display: none;">
+            <div class="card">
+                <div class="card-header">
+                    <h2 class="card-title"><span>👤</span> Клиенти</h2>
+                    <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
+                        <button class="btn btn-primary btn-sm" onclick="openNewClientModal()">
+                            <span>+</span> Нов клиент
+                        </button>
+                    </div>
+                </div>
+
+                <div class="toolbar">
+                    <div class="search-input-wrap">
+                        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+                        </svg>
+                        <input type="text" class="search-input" id="clients-search"
+                            placeholder="Пребарај име, телефон, картичка..." oninput="renderClientsTable()">
+                    </div>
+                </div>
+
+                <!-- Mobile Card List for Clients -->
+                <div class="mobile-card-list" id="clients-mobile-list">
+                </div>
+
+                <!-- Desktop Table for Clients -->
+                <div class="table-container">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Име и Презиме</th>
+                                <th>Телефон</th>
+                                <th>Членска картичка</th>
+                                <th>Вкупно</th>
+                                <th>Тековно</th>
+                                <th>Забелешка</th>
+                                <th>Акции</th>
+                            </tr>
+                        </thead>
+                        <tbody id="clients-table-body">
+                        </tbody>
+                    </table>
+                </div>
+
+                <!-- Pagination for Clients -->
+                <div id="clients-pagination" class="pagination-bar" style="display: none;"></div>
+            </div>
+        </div>
+
+        <!-- VIEW: PAYMENTS & REPORTS -->
+        <div id="view-payments" class="page-view" style="display: none;">
+            <div class="tab-nav">
+                <button class="tab-link active" id="tab-pay-list"
+                    onclick="switchPaymentsTab('list')">Евиденција</button>
+                <button class="tab-link" id="tab-pay-report" onclick="switchPaymentsTab('report')">Извештај
+                    (Report)</button>
+            </div>
+
+            <div id="pay-sub-list">
+                <div class="card">
+                    <div class="card-header">
+                        <h3 class="card-title"><span>💳</span> Наплати</h3>
+                        <select class="form-select" id="pay-filter-status" onchange="renderPaymentsTable()"
+                            style="max-width:180px;">
+                            <option value="all">Сите</option>
+                            <option value="unpaid">Само Ненаплатени</option>
+                            <option value="paid">Само Платени</option>
+                        </select>
+                    </div>
+
+                    <!-- Mobile Card List for Payments -->
+                    <div class="mobile-card-list" id="payments-mobile-list">
+                    </div>
+
+                    <!-- Desktop Table for Payments -->
+                    <div class="table-container">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Р. бр.</th>
+                                    <th>Клиент</th>
+                                    <th>Телефон</th>
+                                    <th>Датум</th>
+                                    <th>Износ</th>
+                                    <th>Статус</th>
+                                    <th>Начин</th>
+                                    <th>Акции</th>
+                                </tr>
+                            </thead>
+                            <tbody id="payments-table-body">
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <div id="pay-sub-report" style="display: none;">
+                <div class="card no-print">
+                    <div class="card-header">
+                        <h3 class="card-title"><span>📈</span> Финансиски извештај</h3>
+                        <div style="display:flex; gap:0.4rem;">
+                            <button class="btn btn-secondary btn-sm" onclick="window.print()">
+                                <span>🖨</span> Печати/PDF
+                            </button>
+                            <button class="btn btn-secondary btn-sm" onclick="exportReportCSV()">
+                                <span>📥</span> CSV
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="toolbar">
+                        <div class="form-group" style="width:100%;">
+                            <label>Брз опсег:</label>
+                            <select class="form-select" id="rep-preset" onchange="applyReportPreset()">
+                                <option value="today">Денес</option>
+                                <option value="this_week">Оваа недела</option>
+                                <option value="this_month">Овој месец</option>
+                                <option value="all">Цела сезона (Сите)</option>
+                            </select>
+                        </div>
+
+                        <div style="display:flex; gap:0.5rem; width:100%;">
+                            <div class="form-group" style="flex:1;">
+                                <label>Од:</label>
+                                <input type="date" class="form-input" id="rep-from" onchange="generateReport()">
+                            </div>
+                            <div class="form-group" style="flex:1;">
+                                <label>До:</label>
+                                <input type="date" class="form-input" id="rep-to" onchange="generateReport()">
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card" id="report-view-container">
+                    <div
+                        style="border-bottom: 2px solid var(--surface-border); padding-bottom: 0.75rem; margin-bottom: 1rem;">
+                        <h2 style="font-size: 1.25rem; font-weight: 800;">Финансиски извештај</h2>
+                        <p style="color: var(--text-muted); font-size: 0.85rem;" id="rep-period-label">Период: Денес</p>
+                    </div>
+
+                    <div class="metrics-grid">
+                        <div class="metric-card">
+                            <div class="metric-info">
+                                <h4>Вкупен промет</h4>
+                                <div class="metric-value" id="rep-total-rev">0 ден.</div>
+                            </div>
+                        </div>
+                        <div class="metric-card">
+                            <div class="metric-info">
+                                <h4>Наплатено</h4>
+                                <div class="metric-value" style="color: var(--success);" id="rep-paid-rev">0 ден.</div>
+                            </div>
+                        </div>
+                        <div class="metric-card">
+                            <div class="metric-info">
+                                <h4>Ненаплатено</h4>
+                                <div class="metric-value" style="color: var(--danger);" id="rep-unpaid-rev">0 ден.</div>
+                            </div>
+                        </div>
+                        <div class="metric-card">
+                            <div class="metric-info">
+                                <h4>Изнајмувања</h4>
+                                <div class="metric-value" id="rep-rental-count">0</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <h3 style="margin: 1rem 0 0.5rem; font-size: 1rem;">По категории:</h3>
+                    <div id="rep-categories-mobile" style="display:flex; flex-direction:column; gap:0.4rem;">
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- VIEW: SETTINGS -->
+        <div id="view-settings" class="page-view" style="display: none;">
+            <div class="card">
+                <div class="card-header">
+                    <h2 class="card-title"><span>⚙</span> Поставки на апликацијата</h2>
+                </div>
+
+                <div class="form-row" style="margin-bottom: 1.25rem;">
+                    <div class="form-group">
+                        <label>Стандардна валута</label>
+                        <select class="form-select" id="setting-currency" onchange="saveGeneralSettings()">
+                            <option value="MKD" selected>МКД (ден.)</option>
+                            <option value="EUR">EUR (€)</option>
+                        </select>
+                    </div>
+
+                    <div class="form-group">
+                        <label>Очекувано враќање (Крај на ден)</label>
+                        <input type="time" class="form-input" id="setting-closing-time" value="17:00"
+                            onchange="saveGeneralSettings()">
+                    </div>
+                </div>
+
+                <h3 style="margin: 1rem 0 0.5rem; font-size: 1rem;">Дневен ценовник</h3>
+                <div id="settings-price-grid"
+                    style="display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 0.6rem; margin-bottom: 1.5rem;">
+                </div>
+
+                <hr style="border: 0; border-top: 1px solid var(--surface-border); margin: 1.5rem 0;">
+
+                <h3 class="card-title" style="margin-bottom: 0.5rem;"><span>📥</span> Import од Google Sheets (CSV)</h3>
+                <div style="display:flex; flex-direction:column; gap: 0.75rem; margin-bottom: 1.5rem;">
+                    <input type="file" id="csv-file-input" accept=".csv" class="form-input">
+                    <button class="btn btn-primary" onclick="importFromCSV()">Импорт од CSV</button>
+                </div>
+
+                <hr style="border: 0; border-top: 1px solid var(--surface-border); margin: 1.5rem 0;">
+
+                <h3 class="card-title" style="margin-bottom: 0.75rem;"><span>💾</span> Резервна копија (Backup)</h3>
+                <div style="display: flex; flex-direction: column; gap: 0.6rem;">
+                    <button class="btn btn-secondary" onclick="exportFullBackupJSON()">
+                        <span>⬇️</span> Зачувај бекап (JSON)
+                    </button>
+
+                    <label class="btn btn-secondary" style="cursor: pointer;">
+                        <span>⬆️</span> Врати од бекап (JSON)
+                        <input type="file" id="restore-file-input" accept=".json" style="display:none;"
+                            onchange="restoreFullBackupJSON(event)">
+                    </label>
+
+                    <!-- Demo data button hidden and disabled -->
+                    <button class="btn btn-secondary" id="btn-load-demo" style="display: none;" disabled
+                        onclick="loadDemoSampleData()">
+                        <span>🧪</span> Вчитај демо податоци
+                    </button>
+
+                    <button class="btn btn-danger btn-sm" style="margin-top: 0.5rem;" onclick="resetAllData()">
+                        <span>⚠️</span> ИЗБРИШИ ги сите податоци
+                    </button>
+                </div>
+
+                <hr style="border: 0; border-top: 1px solid var(--surface-border); margin: 1.5rem 0;">
+
+                <h3 class="card-title" style="margin-bottom: 0.75rem;"><span>🛠️</span> Management</h3>
+                <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 0.6rem;">
+                    <button class="btn btn-secondary btn-sm" onclick="exportRentalsCSV()">
+                        <span>📥</span> Export Изнајмувања (CSV)
+                    </button>
+                    <button class="btn btn-secondary btn-sm" onclick="exportEquipmentCSV()">
+                        <span>📥</span> Export Опрема (CSV)
+                    </button>
+                    <button class="btn btn-secondary btn-sm" onclick="exportClientsCSV()">
+                        <span>📥</span> Export Клиенти (CSV)
+                    </button>
+                    <button class="btn btn-danger btn-sm" onclick="clearRentalsData()">
+                        <span>⚠️</span> ИЗБРИШИ изнајмувања
+                    </button>
+                    <button class="btn btn-danger btn-sm" onclick="clearEquipmentData()">
+                        <span>⚠️</span> ИЗБРИШИ опрема
+                    </button>
+                    <button class="btn btn-danger btn-sm" onclick="clearClientsData()">
+                        <span>⚠️</span> ИЗБРИШИ клиенти
+                    </button>
+                </div>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- ==================== MODALS (Bottom Sheets on Phone) ==================== -->
+
+    <!-- MODAL: NEW RENTAL -->
+    <div class="modal-backdrop" id="modal-new-rental">
+        <div class="modal-box">
+            <div class="modal-header">
+                <h3 class="modal-title"><span>➕</span> Ново изнајмување</h3>
+                <button class="btn-icon" onclick="closeModal('modal-new-rental')">✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label style="font-size: 1.05rem; font-weight: 700; color: var(--text);">1. Клиент</label>
+                    <div style="display:flex; gap: 0.4rem;">
+                        <div class="search-input-wrap" style="flex:1; min-width:auto;">
+                            <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                    d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+                            </svg>
+                            <input type="text" class="search-input" id="nr-client-search" placeholder="Барај клиент..."
+                                oninput="searchRentalClients()">
+                        </div>
+                        <button class="btn btn-secondary btn-sm" onclick="toggleInlineNewClient()">+ Нов</button>
+                    </div>
+
+                    <div id="nr-client-dropdown"
+                        style="display:none; max-height: 140px; overflow-y: auto; border: 1px solid var(--surface-border); border-radius: var(--radius-sm); margin-top: 0.35rem; background: var(--surface);">
+                    </div>
+
+                    <div id="nr-selected-client-box"
+                        style="display:none; padding: 0.6rem; background-color: var(--primary-light); border-radius: var(--radius-sm); margin-top: 0.4rem; align-items:center; justify-content:space-between;">
+                        <div>
+                            <strong id="nr-sel-name" style="font-size: 1.05rem; color: var(--primary);"></strong>
+                            <div id="nr-sel-details" style="font-size: 0.8rem; color: var(--text-muted);"></div>
+                        </div>
+                        <button class="btn btn-secondary btn-sm" onclick="clearSelectedRentalClient()">Промени</button>
+                    </div>
+
+                    <div id="nr-inline-client-form"
+                        style="display:none; border: 1px dashed var(--primary); border-radius: var(--radius-sm); padding: 0.75rem; margin-top: 0.4rem; background: var(--bg);">
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label>Име *</label>
+                                <input type="text" class="form-input" id="nr-new-fname" placeholder="Име">
+                            </div>
+                            <div class="form-group">
+                                <label>Презиме</label>
+                                <input type="text" class="form-input" id="nr-new-lname" placeholder="Презиме">
+                            </div>
+                        </div>
+                        <div class="form-row" style="margin-top:0.4rem;">
+                            <div class="form-group">
+                                <label>Телефон *</label>
+                                <input type="tel" inputmode="tel" class="form-input" id="nr-new-phone"
+                                    placeholder="070 123 456">
+                            </div>
+                            <div class="form-group">
+                                <label>Број на картичка</label>
+                                <input type="text" class="form-input" id="nr-new-card"
+                                    placeholder="Внеси членска карта">
+                            </div>
+                        </div>
+                        <button class="btn btn-primary btn-sm" style="margin-top: 0.5rem; width:100%;"
+                            onclick="saveInlineNewClient()">Зачувај клиент</button>
+                    </div>
+
+                    <div class="form-group" style="margin-top: 0.4rem;">
+                        <label>Картичка</label>
+                        <input type="text" class="form-input" id="nr-rental-card" placeholder="Внеси Картичка...">
+                    </div>
+                </div>
+
+                <div class="modal-divider"></div>
+
+                <div class="form-group">
+                    <label style="font-size: 1.05rem; font-weight: 700; color: var(--text);">2. Избор на опрема</label>
+                    <div id="nr-gear-rows" style="display:flex; flex-direction:column; gap:0.5rem; margin-top:0.25rem;">
+                    </div>
+                </div>
+
+                <div class="modal-divider"></div>
+
+                <div class="form-group">
+                    <label style="font-size: 1.05rem; font-weight: 700; color: var(--text);">3. Време и наплата</label>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>Почеток</label>
+                            <input type="datetime-local" class="form-input" id="nr-start-time">
+                        </div>
+
+                        <div class="form-group">
+                            <label>Очекувано враќање</label>
+                            <input type="datetime-local" class="form-input" id="nr-expected-time"
+                                onchange="calculateRentalPrice()">
+                            <div style="display:flex; gap: 0.25rem; margin-top: 0.35rem; overflow-x:auto;">
+                                <button type="button" class="btn btn-secondary btn-sm" style="flex:1;"
+                                    onclick="setRentalExpectedPreset('today')">Денес</button>
+                                <button type="button" class="btn btn-secondary btn-sm" style="flex:1;"
+                                    onclick="setRentalExpectedPreset('+1')">+1д</button>
+                                <button type="button" class="btn btn-secondary btn-sm" style="flex:1;"
+                                    onclick="setRentalExpectedPreset('+2')">+2д</button>
+                                <button type="button" class="btn btn-secondary btn-sm" style="flex:1;"
+                                    onclick="setRentalExpectedPreset('+7')">+7д</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="form-row" style="margin-top: 0.4rem;">
+                        <div class="form-group">
+                            <label>Вкупен износ</label>
+                            <div style="display:flex; align-items:center; gap: 0.4rem;">
+                                <input type="number" step="0.5" inputmode="decimal" class="form-input"
+                                    id="nr-total-amount" style="font-size: 1.2rem; font-weight: 800;">
+                                <span id="nr-currency-label" style="font-weight:700;">ден.</span>
+                            </div>
+                        </div>
+
+                        <div class="form-group">
+                            <label>Плаќање</label>
+                            <select class="form-select" id="nr-pay-status" onchange="togglePaymentMethodSelect()">
+                                <option value="unpaid">Ненаплатено (подоцна)</option>
+                                <option value="paid">Платено веднаш</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="form-group" id="nr-pay-method-group" style="display:none; margin-top:0.4rem;">
+                        <label>Начин на плаќање</label>
+                        <select class="form-select" id="nr-pay-method">
+                            <option value="cash">Готовина (Кеш)</option>
+                            <option value="card">Картичка</option>
+                        </select>
+                    </div>
+
+                    <div class="form-group" style="margin-top: 0.4rem;">
+                        <label>Забелешка</label>
+                        <input type="text" class="form-input" id="nr-notes" placeholder="Опционална забелешка...">
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('modal-new-rental')">Откажи</button>
+                <button class="btn btn-primary" style="flex:1;" onclick="confirmSaveNewRental()">
+                    <span>✓</span> Потврди
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL: RETURN RENTAL -->
+    <div class="modal-backdrop" id="modal-return-rental">
+        <div class="modal-box">
+            <div class="modal-header">
+                <h3 class="modal-title"><span>📥</span> Враќање опрема</h3>
+                <button class="btn-icon" onclick="closeModal('modal-return-rental')">✕</button>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" id="ret-rental-id">
+                <div
+                    style="background-color: var(--bg); border: 1px solid var(--surface-border); border-radius: var(--radius-sm); padding: 0.6rem;">
+                    <h4 id="ret-client-name" style="font-size: 1rem; color: var(--text);"></h4>
+                    <div id="ret-rental-info" style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.2rem;">
+                    </div>
+                </div>
+
+                <div id="ret-unpaid-warning"
+                    style="display: none; background: rgba(220, 38, 38, 0.1); border: 1.5px solid #dc2626; color: #dc2626; font-weight: 800; font-size: 0.95rem; text-align: center; padding: 0.65rem; border-radius: var(--radius-sm); letter-spacing: 0.04em;">
+                    ⚠️ ИЗНАЈМУВАЊЕТО НЕ Е НАПЛАТЕНО
+                </div>
+
+                <div class="form-group">
+                    <div
+                        style="display:flex; align-items:center; justify-content:space-between; gap:0.5rem; flex-wrap:wrap;">
+                        <label style="font-weight: 700; color: var(--text);">
+                            Опрема што се враќа сега:
+                        </label>
+                        <div style="display:flex; gap:0.35rem;">
+                            <button type="button" class="btn btn-secondary btn-sm"
+                                onclick="toggleAllReturnCheckboxes(true)">✓ Сите</button>
+                            <button type="button" class="btn btn-secondary btn-sm"
+                                onclick="toggleAllReturnCheckboxes(false)">✕ Ниедно</button>
+                        </div>
+                    </div>
+                    <div id="ret-items-list"
+                        style="display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.4rem;">
+                    </div>
+                </div>
+
+                <div class="form-row"
+                    style="background-color: var(--bg); padding: 0.6rem; border-radius: var(--radius-sm); border: 1px solid var(--surface-border); align-items:center;">
+                    <div>
+                        <div style="font-size: 0.8rem; color: var(--text-muted);">Износ за наплата:</div>
+                        <div style="font-size: 1.3rem; font-weight: 800; color: var(--text);" id="ret-final-amount">0
+                            ден.</div>
+                    </div>
+
+                    <div class="form-group">
+                        <label>Наплата:</label>
+                        <select class="form-select" id="ret-pay-status" onchange="onReturnPayStatusChange()">
+                            <option value="paid_cash">Платено во кеш</option>
+                            <option value="paid_card">Платено со картичка</option>
+                            <option value="unpaid">Ненаплатено</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('modal-return-rental')">Откажи</button>
+                <button class="btn btn-success" style="flex:1;" onclick="confirmReturnRental()">
+                    <span>✓</span> Потврди враќање
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL: NEW / EDIT EQUIPMENT -->
+    <div class="modal-backdrop" id="modal-equipment">
+        <div class="modal-box">
+            <div class="modal-header">
+                <h3 class="modal-title" id="equip-modal-title"><span>🎿</span> Нова опрема</h3>
+                <button class="btn-icon" onclick="closeModal('modal-equipment')">✕</button>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" id="eq-edit-id">
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>Категорија *</label>
+                        <select class="form-select" id="eq-category">
+                            <option value="skis">⛷️ Скии</option>
+                            <option value="board">🏂 Борд</option>
+                            <option value="sled">🛷 Санка</option>
+                            <option value="poles">🦯 Стапови</option>
+                            <option value="boots">⛸️ Кондури</option>
+                            <option value="helmet">🪖 Кацига</option>
+                            <option value="goggles">🥽 Наочари</option>
+                            <option value="gloves">🧤 Раквици</option>
+                            <option value="set">🎿 Сет</option>
+                            <option value="suit">🧥 Одело</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label>Количина (парчиња) *</label>
+                        <input type="number" min="0" inputmode="numeric" class="form-input" id="eq-qty" value="10">
+                    </div>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>Цена / ден (ден.)</label>
+                        <input type="number" step="10" inputmode="decimal" class="form-input" id="eq-price" value="300">
+                    </div>
+                    <div class="form-group">
+                        <label>Статус на опрема</label>
+                        <select class="form-select" id="eq-enabled">
+                            <option value="true">Вклучена (Овозможена)</option>
+                            <option value="false">Исклучена (Сервис)</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label>Забелешка</label>
+                    <input type="text" class="form-input" id="eq-notes" placeholder="Сервис, оштетувања...">
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('modal-equipment')">Откажи</button>
+                <button class="btn btn-primary" style="flex:1;" onclick="saveEquipmentItem()">Зачувај</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL: BULK PRICE CHANGE -->
+    <div class="modal-backdrop" id="modal-bulk-price">
+        <div class="modal-box">
+            <div class="modal-header">
+                <h3 class="modal-title"><span>💰</span> Промена на цени</h3>
+                <button class="btn-icon" onclick="closeModal('modal-bulk-price')">✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label>Категорија:</label>
+                    <select class="form-select" id="bp-category">
+                        <option value="all">Сите категории</option>
+                        <option value="skis">⛷️ Скии</option>
+                        <option value="board">🏂 Борд</option>
+                        <option value="sled">🛷 Санка</option>
+                        <option value="poles">🦯 Стапови</option>
+                        <option value="boots">⛸️ Кондури</option>
+                        <option value="helmet">🪖 Кацига</option>
+                        <option value="goggles">🥽 Наочари</option>
+                        <option value="gloves">🧤 Раквици</option>
+                        <option value="set">🎿 Сет</option>
+                        <option value="suit">🧥 Одело</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Нова цена / ден (ден.):</label>
+                    <input type="number" step="10" inputmode="decimal" class="form-input" id="bp-new-price" value="300">
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('modal-bulk-price')">Откажи</button>
+                <button class="btn btn-primary" style="flex:1;" onclick="confirmBulkPriceUpdate()">Ажурирај</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL: NEW / EDIT CLIENT -->
+    <div class="modal-backdrop" id="modal-client">
+        <div class="modal-box">
+            <div class="modal-header">
+                <h3 class="modal-title" id="client-modal-title"><span>👤</span> Клиент</h3>
+                <button class="btn-icon" onclick="closeModal('modal-client')">✕</button>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" id="cl-edit-id">
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>Име *</label>
+                        <input type="text" class="form-input" id="cl-fname" placeholder="Име">
+                    </div>
+                    <div class="form-group">
+                        <label>Презиме</label>
+                        <input type="text" class="form-input" id="cl-lname" placeholder="Презиме">
+                    </div>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>Телефон *</label>
+                        <input type="tel" inputmode="tel" class="form-input" id="cl-phone" placeholder="070 123 456">
+                    </div>
+                    <div class="form-group">
+                        <label>Членска картичка</label>
+                        <input type="text" class="form-input" id="cl-card" placeholder="Внеси членска карта">
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label>Забелешка</label>
+                    <input type="text" class="form-input" id="cl-notes" placeholder="Интерна забелешка...">
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('modal-client')">Откажи</button>
+                <button class="btn btn-primary" style="flex:1;" onclick="saveClientItem()">Зачувај</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL: CLIENT DETAILS & HISTORY -->
+    <div class="modal-backdrop" id="modal-client-details">
+        <div class="modal-box">
+            <div class="modal-header">
+                <div style="display: flex; flex-direction: column; gap: 2px;">
+                    <h3 class="modal-title"><span id="cd-modal-title"></span></h3>
+                    <div id="cd-modal-phone" style="font-size: 0.85rem; color: var(--color-text-secondary);"></div>
+                </div>
+
+                <button class="btn-icon" onclick="closeModal('modal-client-details')">✕</button>
+            </div>
+            <div class="modal-body">
+                <h4 style="font-size: 1.05rem; color: var(--text); margin-bottom: 0.35rem;">
+                    <span>🔴</span> Активна опрема кај клиентот
+                </h4>
+                <div id="cd-active-rentals" style="margin-bottom: 1rem;">
+                </div>
+
+                <h4 style="font-size: 1.05rem; color: var(--text); margin-bottom: 0.35rem;">
+                    <span>📜</span> Претходна историја
+                </h4>
+                <div id="cd-history-mobile"
+                    style="display:flex; flex-direction:column; gap:0.4rem; max-height:220px; overflow-y:auto;">
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" style="width:100%;"
+                    onclick="closeModal('modal-client-details')">Затвори</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast Notification Container -->
+    <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+    <!-- ==================== JAVASCRIPT LOGIC ==================== -->
+    <script src="app.js"></script>
+</body>
+
+</html>

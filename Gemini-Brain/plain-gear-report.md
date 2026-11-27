@@ -19,7 +19,7 @@ Updated `CATEGORIES` and `DEFAULT_PRICES` in [app.js](file:///Users/tomi/Desktop
 ### 2. Piece-Based Equipment Inventory (No Codes, Names, or Sizes)
 - **HTML ([index.html](file:///Users/tomi/Desktop/Ski%20Nadja%20Rental/index.html)):**
   - Removed `#equip-size-filter`, `Код / Број`, `Модел / Назив`, `Големина` columns, and `#modal-bulk-equip` (`Групно Додавање`).
-  - Replaced with per-category stock columns: `Статус`, `Категорија`, `Вкупно`, `Изнајмени`, `Достапни`, `Цена / ден`, `Пати`, `Вклучено`, `Забелешка`, `Акции`.
+  - Replaced with per-category stock columns: `Статус`, `Категорија`, `Вкупно`, `Изнајмени`, `Достапни`, `Цена / ден`, `Изнајмувања`, `Вклучено`, `Забелешка`, `Акции`.
   - Simplified `#modal-equipment` to `Категорија`, `Количина (парчиња)`, `Цена / ден`, `Статус на опрема`, and `Забелешка`.
 - **JS ([app.js](file:///Users/tomi/Desktop/Ski%20Nadja%20Rental/app.js)):**
   - Updated `renderEquipmentTable()`, `saveEquipmentItem()`, `editEquipmentItem()`, `openNewEquipmentModal()`, `deleteEquipmentItem()`, `toggleEquipmentEnabled()`, `seedInitialStock()`, `exportEquipmentCSV()`, and `renderDashboard()` stock bars to use `totalQty` and `rentedQty` per category.
