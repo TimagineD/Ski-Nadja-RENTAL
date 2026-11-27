@@ -449,15 +449,22 @@ function updateLiveCounters() {
   });
 }
 
+function buildCategoryChipsHtml(activeKey, onClickExpr, isButtonType = false) {
+  const typeAttr = isButtonType ? 'type="button" ' : '';
+  let html = `<button ${typeAttr}class="chip ${activeKey === 'all' ? 'active' : ''}" onclick="${onClickExpr('all')}"><span class="chip-label">Сите</span></button>`;
+  for (const [key, cat] of Object.entries(CATEGORIES)) {
+    html += `<button ${typeAttr}class="chip ${activeKey === key ? 'active' : ''}" onclick="${onClickExpr(key)}"><span class="chip-emoji">${cat.icon}</span><span class="chip-label">${cat.name}</span></button>`;
+  }
+  return html;
+}
+
 function setupCategoryChips() {
   const row = document.getElementById('equip-category-chips');
   if (!row) return;
-
-  let html = `<button class="chip ${activeEquipCategoryFilter === 'all' ? 'active' : ''}" onclick="filterEquipByCategory('all')">Сите</button>`;
-  for (const [key, cat] of Object.entries(CATEGORIES)) {
-    html += `<button class="chip ${activeEquipCategoryFilter === key ? 'active' : ''}" onclick="filterEquipByCategory('${key}')">${cat.icon} ${cat.name}</button>`;
-  }
-  row.innerHTML = html;
+  row.innerHTML = buildCategoryChipsHtml(
+    activeEquipCategoryFilter,
+    (key) => `filterEquipByCategory('${key}')`
+  );
 }
 
 function filterEquipByCategory(catKey) {
@@ -493,14 +500,14 @@ function buildRentalCardHtml(r, now, cardClass = 'rental-card') {
           <span class="timer-text">${formatDuration(durationMs)}</span>
         </div>
 
-        <div style="font-size: 0.8rem; color: ${isOverdue ? 'var(--danger)' : 'var(--text-muted)'}; margin-bottom: 0.4rem; font-weight: ${isOverdue ? '700' : '500'};">
-          ${isCompleted ? `✅ Вратено: ${returnedDateStr}` : (isOverdue ? `⚠️ РОКОТ Е ПОМИНАТ: ${expFormatted}` : `📅 Рок: ${expFormatted}`)}
-        </div>
+${false ? `<div style="font-size: 0.8rem; color: ${isOverdue ? 'var(--danger)' : 'var(--text-muted)'}; margin-bottom: 0.4rem; font-weight: ${isOverdue ? '700' : '500'};">
+  ${isCompleted ? `✅ Вратено: ${returnedDateStr}` : (isOverdue ? `⚠️ РОКОТ Е ПОМИНАТ: ${expFormatted}` : `📅 Рок: ${expFormatted}`)}
+</div>` : ''}
 
         <div class="rental-items-list">
           ${(r.items || []).map(item => `
             <div class="rental-item-row ${item.returned ? 'item-returned' : ''}">
-              <span>${CATEGORIES[item.category]?.icon || '🎿'} <strong>${escapeHtml(item.code)}</strong> (${escapeHtml(item.size)})</span>
+              <span style="display:inline-flex; align-items:center; gap:6px;"><span class="chip-emoji">${CATEGORIES[item.category]?.icon || '🎿'}</span><span><strong>${escapeHtml(item.code)}</strong> (${escapeHtml(item.size)})</span></span>
               ${item.returned ? '<span class="badge badge-success">Вратено</span>' : '<span class="badge badge-danger">Изнајмено</span>'}
             </div>
           `).join('')}
@@ -508,8 +515,8 @@ function buildRentalCardHtml(r, now, cardClass = 'rental-card') {
 
         ${r.notes ? `
           <div style="margin-top: var(--space-2);">
-            <div style="font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; color: var(--color-text); margin-bottom: 3px;">Забелешка:</div>
-            <div style="font-size: 0.82rem; color: var(--color-red);  ">
+            <div style="font-size: 0.82rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; color: var(--color-text); ">Забелешка:</div>
+            <div style="font-size: 0.82rem; font-weight: 700; color: var(--color-red); ">
               ${escapeHtml(r.notes)}
             </div>
           </div>
@@ -827,7 +834,7 @@ function renderEquipmentTable() {
         <div class="data-card">
           <div class="data-card-header">
             <div>
-              <strong style="font-size:1.05rem;">${CATEGORIES[e.category]?.icon || '🎿'} ${e.code}</strong>
+              <strong style="font-size:1.05rem; display:inline-flex; align-items:center; gap:6px;"><span class="chip-emoji">${CATEGORIES[e.category]?.icon || '🎿'}</span><span>${escapeHtml(e.code)}</span></strong>
               <span style="font-size:0.85rem; color:var(--text-muted); margin-left:0.3rem;">(${e.size})</span>
               <div style="font-size:0.85rem; color:var(--text); margin-top:0.15rem;">${e.name || CATEGORIES[e.category]?.name}</div>
             </div>
@@ -1272,6 +1279,12 @@ function openClientDetailsModal(clientId) {
   if (!client) return;
 
   document.getElementById('cd-modal-title').textContent = `${client.firstName} ${client.lastName}`;
+  const phoneEl = document.getElementById('cd-modal-phone');
+  if (phoneEl) {
+    phoneEl.innerHTML = client.phone
+      ? `<a href="tel:${escapeHtml(client.phone)}" style="color: inherit; text-decoration: none;">📞 ${escapeHtml(client.phone)}</a>`
+      : '';
+  }
 
   const activeRentals = (db.rentals || []).filter(r => r.clientId === clientId && (r.status === 'active' || r.status === 'partially_returned'));
   const activeContainer = document.getElementById('cd-active-rentals');
@@ -1382,11 +1395,12 @@ function openNewRentalModal() {
 
 function setupRentalCategoryChips() {
   const container = document.getElementById('nr-category-chips');
-  let html = `<button type="button" class="chip active" onclick="filterRentalCatChip('all', this)">Сите</button>`;
-  for (const [key, cat] of Object.entries(CATEGORIES)) {
-    html += `<button type="button" class="chip" onclick="filterRentalCatChip('${key}', this)">${cat.icon} ${cat.name}</button>`;
-  }
-  container.innerHTML = html;
+  if (!container) return;
+  container.innerHTML = buildCategoryChipsHtml(
+    'all',
+    (key) => `filterRentalCatChip('${key}', this)`,
+    true
+  );
 }
 
 let currentRentalCatFilter = 'all';
@@ -1563,7 +1577,7 @@ function renderSelectedRentalItems() {
     <div style="display:flex; flex-direction:column; gap:0.35rem; padding:0.35rem;">
       ${newRentalState.selectedItems.map(item => `
         <div style="display:flex; justify-content:space-between; align-items:center; background:var(--color-surface-secondary); padding:8px 12px; border-radius:var(--radius-md); font-size:0.85rem; border:1px solid var(--color-border);">
-          <span style="display:flex; align-items:center; gap:6px;">${CATEGORIES[item.category]?.icon || '🎿'} <strong>${item.code}</strong> <span style="color:var(--color-text-secondary);">${item.name ? item.name + ' · ' : ''}(${item.size})</span></span>
+          <span style="display:flex; align-items:center; gap:6px;"><span class="chip-emoji">${CATEGORIES[item.category]?.icon || '🎿'}</span> <strong>${item.code}</strong> <span style="color:var(--color-text-secondary);">${item.name ? item.name + ' · ' : ''}(${item.size})</span></span>
           <button type="button" class="btn btn-danger btn-sm" onclick="removeEquipmentFromRental('${item.id}')" style="min-height:28px; width:28px; padding:0; border-radius:var(--radius-sm); font-size:12px; line-height:1;">✕</button>
         </div>
       `).join('')}

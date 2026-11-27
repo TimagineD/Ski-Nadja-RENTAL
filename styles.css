@@ -794,7 +794,7 @@ select.form-select {
 
 .chip {
   width: 100%;
-  padding: 7px 6px;
+  padding: 6px 6px;
   border-radius: var(--radius-md);
   font-size: 0.74rem;
   font-weight: 500;
@@ -806,7 +806,7 @@ select.form-select {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 5px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -814,6 +814,21 @@ select.form-select {
   transition: var(--transition);
   user-select: none;
   box-shadow: var(--shadow-sm);
+}
+
+.chip-emoji {
+  font-size: 2em;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 @media (min-width: 640px) {
@@ -861,12 +876,12 @@ select.form-select {
 }
 
 .badge-success {
-  background-color: var(--success-bg);
+  /* background-color: var(--success-bg); */
   color: var(--success);
 }
 
 .badge-danger {
-  background-color: var(--danger-bg);
+  /* background-color: var(--danger-bg); */
   color: var(--danger);
 }
 

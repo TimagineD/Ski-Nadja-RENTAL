@@ -966,7 +966,11 @@
   <div class="modal-backdrop" id="modal-client-details">
     <div class="modal-box">
       <div class="modal-header">
-        <h3 class="modal-title"><span id="cd-modal-title"></span></h3>
+        <div style="display: flex; flex-direction: column; gap: 2px;">
+          <h3 class="modal-title"><span id="cd-modal-title"></span></h3>
+          <div id="cd-modal-phone" style="font-size: 0.85rem; color: var(--color-text-secondary);"></div>
+        </div>
+
         <button class="btn-icon" onclick="closeModal('modal-client-details')">✕</button>
       </div>
       <div class="modal-body">
