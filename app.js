@@ -124,9 +124,9 @@ function formatRentalItemLabel(item) {
   const cat = CATEGORIES[item.category];
   const qty = item.quantity || 1;
   if (cat) {
-    return `${cat.name.toUpperCase()} - ${formatQtyText(item.category, qty)}`;
+    return `${qty}x - ${cat.name.toUpperCase()}`;
   }
-  return `${item.code || item.category || 'Опрема'} - ${qty}`;
+  return `${qty}x - ${item.code || item.category || 'Опрема'}`;
 }
 
 function getCategoryPrice(catKey) {
@@ -584,27 +584,27 @@ ${false ? `<div style="font-size: 0.8rem; color: ${isOverdue ? 'var(--danger)' :
 
         <div class="rental-items-list">
           ${(r.items || []).map(item => {
-            const totalQty = item.quantity || 1;
-            const returnedQty = item.returned ? totalQty : (item.returnedQuantity || 0);
-            const remainingQty = Math.max(0, totalQty - returnedQty);
-            const isPartial = !item.returned && returnedQty > 0 && remainingQty > 0;
-            const cat = CATEGORIES[item.category];
-            const textLabel = isPartial && cat
-              ? `${cat.name.toUpperCase()} - ${remainingQty}/${totalQty} останати`
-              : formatRentalItemLabel(item);
-            const badgeHtml = item.returned
-              ? '<span class="badge badge-success">Вратено</span>'
-              : (isPartial
-                ? `<span class="badge badge-warning">${returnedQty}/${totalQty} Вратено</span>`
-                : '<span class="badge badge-danger">Изнајмено</span>');
+    const totalQty = item.quantity || 1;
+    const returnedQty = item.returned ? totalQty : (item.returnedQuantity || 0);
+    const remainingQty = Math.max(0, totalQty - returnedQty);
+    const isPartial = !item.returned && returnedQty > 0 && remainingQty > 0;
+    const cat = CATEGORIES[item.category];
+    const textLabel = isPartial && cat
+      ? `${remainingQty} од [${totalQty}] - ${cat.name.toUpperCase()}`
+      : formatRentalItemLabel(item);
+    const badgeHtml = item.returned
+      ? '<span class="badge badge-success">Вратено</span>'
+      : (isPartial
+        ? `<span class="badge badge-warning">${returnedQty} [од ${totalQty}] Вратено</span>`
+        : '<span class="badge badge-danger">Изнајмено</span>');
 
-            return `
+    return `
               <div class="rental-item-row ${item.returned ? 'item-returned' : ''}">
                 <span style="display:inline-flex; align-items:center; gap:6px;"><span class="chip-emoji">${cat?.icon || '🎿'}</span><span><strong>${escapeHtml(textLabel)}</strong></span></span>
                 ${badgeHtml}
               </div>
             `;
-          }).join('')}
+  }).join('')}
         </div>
 
         ${r.notes ? `
@@ -1436,7 +1436,6 @@ function openClientDetailsModal(clientId) {
 // ==========================================
 function openNewRentalModal() {
   newRentalState = { clientId: null, selectedQuantities: {} };
-  currentRentalCatFilter = 'skis';
 
   document.getElementById('nr-client-search').value = '';
   document.getElementById('nr-client-dropdown').style.display = 'none';
@@ -1452,9 +1451,7 @@ function openNewRentalModal() {
   if (closing < now) closing.setDate(closing.getDate() + 1);
   document.getElementById('nr-expected-time').value = toDatetimeLocal(closing);
 
-  setupRentalCategoryChips();
-  updateRentalQtyPicker();
-  renderSelectedRentalItems();
+  renderRentalGearRows();
   calculateRentalPrice();
 
   document.getElementById('nr-pay-status').value = 'unpaid';
@@ -1466,68 +1463,48 @@ function openNewRentalModal() {
   openModal('modal-new-rental');
 }
 
-let currentRentalCatFilter = 'skis';
-
-function setupRentalCategoryChips() {
-  const container = document.getElementById('nr-category-chips');
+function renderRentalGearRows() {
+  const container = document.getElementById('nr-gear-rows');
   if (!container) return;
-  container.innerHTML = buildCategoryChipsHtml(
-    currentRentalCatFilter,
-    (key) => `filterRentalCatChip('${key}', this)`,
-    true,
-    false,
-    newRentalState.selectedQuantities
-  );
+
+  container.innerHTML = Object.entries(CATEGORIES).map(([catKey, cat]) => {
+    const qty = newRentalState.selectedQuantities[catKey] || 0;
+    const price = getCategoryPrice(catKey);
+    return `
+      <div class="nr-gear-row ${qty > 0 ? 'active' : ''}" id="nr-gear-row-${catKey}">
+        <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+          <span class="chip-emoji">${cat.icon}</span>
+          <div style="min-width:0;">
+            <div style="font-weight:700; font-size:0.95rem; text-transform:uppercase;">${escapeHtml(cat.name)}</div>
+            <div style="font-size:0.78rem; color:var(--color-text-secondary);">${price.toFixed(0)}${getCurrencySymbol()} / ден</div>
+          </div>
+        </div>
+        <div style="display:flex; align-items:center; gap:0.5rem; flex-shrink:0;">
+          <button type="button" class="btn btn-secondary" style="min-width:44px; min-height:44px; font-size:1.35rem; font-weight:700; padding:0;" onclick="changeRentalCategoryQty('${catKey}', -1)">−</button>
+          <input type="number" id="nr-qty-${catKey}" min="0" value="${qty}" inputmode="numeric" onchange="setRentalCategoryQty('${catKey}', this.value)" style="width:64px; text-align:center; font-size:1.2rem; font-weight:800; padding:0.35rem;">
+          <button type="button" class="btn btn-primary" style="min-width:44px; min-height:44px; font-size:1.35rem; font-weight:700; padding:0;" onclick="changeRentalCategoryQty('${catKey}', 1)">+</button>
+        </div>
+      </div>
+    `;
+  }).join('');
 }
 
-function filterRentalCatChip(cat, el) {
-  currentRentalCatFilter = cat;
-  setupRentalCategoryChips();
-  updateRentalQtyPicker();
-}
-
-function updateRentalQtyPicker() {
-  const catKey = currentRentalCatFilter || 'skis';
-  const cat = CATEGORIES[catKey] || { name: catKey, icon: '🎿' };
-  const qty = newRentalState.selectedQuantities[catKey] || 0;
-  const price = getCategoryPrice(catKey);
-
-  const iconEl = document.getElementById('nr-picker-icon');
-  const nameEl = document.getElementById('nr-picker-name');
-  const priceEl = document.getElementById('nr-picker-price');
-  const valEl = document.getElementById('nr-qty-value');
-
-  if (iconEl) iconEl.textContent = cat.icon;
-  if (nameEl) nameEl.textContent = cat.name;
-  if (priceEl) priceEl.textContent = `${price.toFixed(0)}${getCurrencySymbol()} / ден`;
-  if (valEl) valEl.value = qty;
-}
-
-function changeRentalCategoryQty(delta) {
-  const catKey = currentRentalCatFilter || 'skis';
+function changeRentalCategoryQty(catKey, delta) {
   const current = newRentalState.selectedQuantities[catKey] || 0;
-  setRentalCategoryQty(current + delta, catKey);
+  setRentalCategoryQty(catKey, current + delta);
 }
 
-function setRentalCategoryQty(rawVal, catKeyOverride = null) {
-  const catKey = catKeyOverride || currentRentalCatFilter || 'skis';
+function setRentalCategoryQty(catKey, rawVal) {
   const qty = Math.max(0, parseInt(rawVal, 10) || 0);
   if (qty === 0) {
     delete newRentalState.selectedQuantities[catKey];
   } else {
     newRentalState.selectedQuantities[catKey] = qty;
   }
-  setupRentalCategoryChips();
-  updateRentalQtyPicker();
-  renderSelectedRentalItems();
-  calculateRentalPrice();
-}
-
-function removeRentalCategoryItem(catKey) {
-  delete newRentalState.selectedQuantities[catKey];
-  setupRentalCategoryChips();
-  updateRentalQtyPicker();
-  renderSelectedRentalItems();
+  const input = document.getElementById(`nr-qty-${catKey}`);
+  if (input) input.value = qty;
+  const row = document.getElementById(`nr-gear-row-${catKey}`);
+  if (row) row.classList.toggle('active', qty > 0);
   calculateRentalPrice();
 }
 
@@ -1616,37 +1593,6 @@ function saveInlineNewClient() {
   showToast(`Новиот клиент ${fname} ${lname} е успешно додаден!`, 'success');
 }
 
-function renderSelectedRentalItems() {
-  const container = document.getElementById('nr-selected-items-table');
-  const entries = Object.entries(newRentalState.selectedQuantities || {}).filter(([, q]) => q > 0);
-  const totalPieces = entries.reduce((sum, [, q]) => sum + q, 0);
-  document.getElementById('nr-selected-count').textContent = totalPieces;
-
-  if (entries.length === 0) {
-    container.innerHTML = '<div style="padding: 0.5rem; font-size: 0.8rem; color: var(--text-muted); text-align:center;">Нема избрано опрема.</div>';
-    return;
-  }
-
-  container.innerHTML = `
-    <div style="display:flex; flex-direction:column; gap:0.35rem; padding:0.35rem;">
-      ${entries.map(([catKey, qty]) => {
-        const cat = CATEGORIES[catKey] || { name: catKey, icon: '🎿' };
-        const label = `${cat.name.toUpperCase()} - ${formatQtyText(catKey, qty)}`;
-        const price = getCategoryPrice(catKey);
-        return `
-          <div style="display:flex; justify-content:space-between; align-items:center; background:var(--color-surface-secondary); padding:8px 12px; border-radius:var(--radius-md); font-size:0.85rem; border:1px solid var(--color-border);">
-            <span style="display:flex; align-items:center; gap:6px;"><span class="chip-emoji">${cat.icon}</span> <strong>${escapeHtml(label)}</strong> <span style="color:var(--color-text-secondary);">(${(price * qty).toFixed(0)}${getCurrencySymbol()}/д)</span></span>
-            <div style="display:flex; align-items:center; gap:6px;">
-              <button type="button" class="btn btn-secondary btn-sm" onclick="setRentalCategoryQty(${qty - 1}, '${catKey}')" style="min-height:28px; width:28px; padding:0; border-radius:var(--radius-sm); font-size:14px; line-height:1;">−</button>
-              <button type="button" class="btn btn-secondary btn-sm" onclick="setRentalCategoryQty(${qty + 1}, '${catKey}')" style="min-height:28px; width:28px; padding:0; border-radius:var(--radius-sm); font-size:14px; line-height:1;">+</button>
-              <button type="button" class="btn btn-danger btn-sm" onclick="removeRentalCategoryItem('${catKey}')" style="min-height:28px; width:28px; padding:0; border-radius:var(--radius-sm); font-size:12px; line-height:1;">✕</button>
-            </div>
-          </div>
-        `;
-      }).join('')}
-    </div>
-  `;
-}
 
 function setRentalExpectedPreset(preset) {
   const now = new Date();
@@ -1794,12 +1740,12 @@ function openReturnModal(rentalId) {
         `);
       } else {
         rows.push(`
-          <label style="background-color: var(--surface); border: 1px solid var(--surface-border); border-radius: var(--radius-sm); padding: 0.5rem 0.6rem; display:flex; align-items:center; justify-content:space-between; cursor:pointer;">
-            <div style="display:flex; align-items:center; gap: 0.5rem; font-size:0.85rem;">
-              <input type="checkbox" class="ret-item-check" data-idx="${idx}" checked>
+          <label style="background-color: var(--surface); border: 1px solid var(--surface-border); border-radius: var(--radius-sm); padding: 0.55rem 0.65rem; display:flex; align-items:center; justify-content:space-between; cursor:pointer;">
+            <div style="display:flex; align-items:center; gap: 0.65rem; font-size:0.9rem;">
+              <input type="checkbox" class="ret-item-check" data-idx="${idx}">
               <span style="display:inline-flex; align-items:center; gap:6px;"><span class="chip-emoji">${icon}</span> <strong>${escapeHtml(pieceLabel)}</strong></span>
             </div>
-            <span class="badge badge-danger">Се враќа</span>
+            <span class="badge badge-danger">Изнајмено</span>
           </label>
         `);
       }
