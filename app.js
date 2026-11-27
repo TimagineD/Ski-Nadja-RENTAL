@@ -94,16 +94,46 @@ window.addEventListener('unhandledrejection', (event) => {
   showToast('Грешка: ' + msg, 'error');
 });
 
-const CATEGORIES = {
-  skis: { name: 'Скии', icon: '⛷️', defaultSize: '160 cm' },
-  board: { name: 'Борд', icon: '🏂', defaultSize: '155 cm' },
-  sled: { name: 'Санка', icon: '🛷', defaultSize: 'Стандардна' },
-  poles: { name: 'Стапови', icon: '🦯', defaultSize: '120 cm' },
-  boots: { name: 'Кондури', icon: '⛸️', defaultSize: '42' },
-  helmet: { name: 'Кацига', icon: '🪖', defaultSize: 'M' },
-  goggles: { name: 'Наочари', icon: '🥽', defaultSize: 'Универзална' },
-  gloves: { name: 'Раквици', icon: '🧤', defaultSize: 'L' }
+const DEFAULT_PRICES = {
+  skis: 300, board: 300, sled: 200, poles: 100, boots: 200,
+  helmet: 150, goggles: 100, gloves: 100, set: 500, suit: 300
 };
+
+const CATEGORIES = {
+  skis: { name: 'Скии', icon: '⛷️', unitType: 'pair' },
+  board: { name: 'Борд', icon: '🏂', unitType: 'piece' },
+  sled: { name: 'Санка', icon: '🛷', unitType: 'piece' },
+  poles: { name: 'Стапови', icon: '🦯', unitType: 'pair' },
+  boots: { name: 'Кондури', icon: '⛸️', unitType: 'pair' },
+  helmet: { name: 'Кацига', icon: '🪖', unitType: 'piece' },
+  goggles: { name: 'Наочари', icon: '🥽', unitType: 'piece' },
+  gloves: { name: 'Раквици', icon: '🧤', unitType: 'pair' },
+  set: { name: 'Сет', icon: '🎿', unitType: 'set' },
+  suit: { name: 'Одело', icon: '🧥', unitType: 'piece' }
+};
+
+function formatQtyText(catKey, qty) {
+  const n = Math.max(0, parseInt(qty, 10) || 0);
+  const unitType = CATEGORIES[catKey]?.unitType || 'piece';
+  if (unitType === 'pair') return `${n} ${n === 1 ? 'пар' : 'пара'}`;
+  if (unitType === 'set') return `${n} ${n === 1 ? 'сет' : 'сета'}`;
+  return `${n} ${n === 1 ? 'парче' : 'парчиња'}`;
+}
+
+function formatRentalItemLabel(item) {
+  const cat = CATEGORIES[item.category];
+  const qty = item.quantity || 1;
+  if (cat) {
+    return `${cat.name.toUpperCase()} - ${formatQtyText(item.category, qty)}`;
+  }
+  return `${item.code || item.category || 'Опрема'} - ${qty}`;
+}
+
+function getCategoryPrice(catKey) {
+  const eq = (db.equipment || []).find(e => e.category === catKey);
+  if (eq && typeof eq.pricePerDay === 'number') return eq.pricePerDay;
+  return (db.settings && db.settings.prices && db.settings.prices[catKey]) ?? DEFAULT_PRICES[catKey] ?? 300;
+}
 
 let db = {
   isInitialized: false,
@@ -113,11 +143,11 @@ let db = {
   settings: {
     currency: 'MKD',
     closingTime: '17:00',
-    prices: { skis: 300, board: 300, sled: 200, poles: 100, boots: 200, helmet: 150, goggles: 100, gloves: 100 }
+    prices: { ...DEFAULT_PRICES }
   }
 };
 
-let newRentalState = { clientId: null, selectedItems: [] };
+let newRentalState = { clientId: null, selectedQuantities: {} };
 let activeEquipCategoryFilter = 'all';
 let currentRentalsTab = 'active';
 let currentPaymentsTab = 'list';
@@ -208,25 +238,89 @@ async function initApp() {
     await saveToStorage();
   }
 
-  // Ensure currency is set to Macedonian Denar (MKD) and prices exist
+  // Ensure currency is set to Macedonian Denar (MKD) and all category prices exist
   if (!db.settings) db.settings = {};
-  if (!db.settings.prices) {
-    db.settings.prices = { skis: 300, board: 300, sled: 200, poles: 100, boots: 200, helmet: 150, goggles: 100, gloves: 100 };
+  if (!db.settings.prices) db.settings.prices = {};
+  let settingsChanged = false;
+  for (const [k, defPrice] of Object.entries(DEFAULT_PRICES)) {
+    if (db.settings.prices[k] === undefined || db.settings.prices[k] === null) {
+      db.settings.prices[k] = defPrice;
+      settingsChanged = true;
+    }
   }
-  if (!db.settings.closingTime) db.settings.closingTime = '17:00';
+  if (!db.settings.closingTime) {
+    db.settings.closingTime = '17:00';
+    settingsChanged = true;
+  }
   if (db.settings.currency !== 'MKD') {
     db.settings.currency = 'MKD';
-    if (db.settings.prices && (db.settings.prices.skis === 1.0 || db.settings.prices.skis === 1)) {
-      db.settings.prices = { skis: 300, board: 300, sled: 200, poles: 100, boots: 200, helmet: 150, goggles: 100, gloves: 100 };
+    if (db.settings.prices.skis === 1.0 || db.settings.prices.skis === 1) {
+      db.settings.prices = { ...DEFAULT_PRICES };
     }
-    if (Array.isArray(db.equipment)) {
-      const catPrices = { skis: 300, board: 300, sled: 200, poles: 100, boots: 200, helmet: 150, goggles: 100, gloves: 100 };
-      db.equipment.forEach(e => {
-        if (e.pricePerDay === 1.0 || e.pricePerDay === 1) {
-          e.pricePerDay = catPrices[e.category] || 300;
-        }
-      });
+    settingsChanged = true;
+  }
+
+  // Migrate legacy coded equipment items into plain per-category piece counts
+  let migratedEq = false;
+  if (Array.isArray(db.equipment) && db.equipment.some(e => e.code || e.totalQty === undefined)) {
+    const grouped = {};
+    for (const e of db.equipment) {
+      if (!e.category || !CATEGORIES[e.category]) continue;
+      if (!grouped[e.category]) {
+        grouped[e.category] = {
+          id: 'cat_' + e.category,
+          category: e.category,
+          totalQty: 0,
+          rentedQty: 0,
+          pricePerDay: (e.pricePerDay && e.pricePerDay !== 1) ? e.pricePerDay : (db.settings.prices[e.category] || DEFAULT_PRICES[e.category] || 300),
+          enabled: false,
+          timesRentedCount: 0,
+          notes: ''
+        };
+      }
+      const g = grouped[e.category];
+      const q = e.totalQty ?? 1;
+      g.totalQty += q;
+      g.rentedQty += e.rentedQty ?? (e.status === 'rented' ? q : 0);
+      g.timesRentedCount += (e.timesRentedCount || 0);
+      if (e.enabled !== false) g.enabled = true;
     }
+    for (const [key, defPrice] of Object.entries(DEFAULT_PRICES)) {
+      if (!grouped[key]) {
+        grouped[key] = {
+          id: 'cat_' + key,
+          category: key,
+          totalQty: 10,
+          rentedQty: 0,
+          pricePerDay: db.settings.prices[key] ?? defPrice,
+          enabled: true,
+          timesRentedCount: 0,
+          notes: ''
+        };
+      }
+    }
+    db.equipment = Object.values(grouped);
+    migratedEq = true;
+  } else if (Array.isArray(db.equipment) && db.equipment.length > 0) {
+    // Ensure newly added categories (e.g. set, suit) exist in equipment inventory
+    for (const [key, defPrice] of Object.entries(DEFAULT_PRICES)) {
+      if (!db.equipment.some(e => e.category === key)) {
+        db.equipment.push({
+          id: 'cat_' + key,
+          category: key,
+          totalQty: 10,
+          rentedQty: 0,
+          pricePerDay: db.settings.prices[key] ?? defPrice,
+          enabled: true,
+          timesRentedCount: 0,
+          notes: ''
+        });
+        migratedEq = true;
+      }
+    }
+  }
+
+  if (settingsChanged || migratedEq) {
     await saveToStorage();
   }
 
@@ -344,41 +438,21 @@ function seedInitialStock() {
       createdAt: Date.now()
     }))
   ];
-  db.equipment = [];
-
-  const sampleItems = [
-    { code: 'SK-155', category: 'skis', name: 'Atomic Redster', size: '155 cm', pricePerDay: 300 },
-    { code: 'SK-160', category: 'skis', name: 'Elan Formula', size: '160 cm', pricePerDay: 300 },
-    { code: 'SK-165', category: 'skis', name: 'Head Supershape', size: '165 cm', pricePerDay: 300 },
-    { code: 'BD-150', category: 'board', name: 'Burton Custom', size: '150 cm', pricePerDay: 300 },
-    { code: 'BD-158', category: 'board', name: 'Nitro Prime', size: '158 cm', pricePerDay: 300 },
-    { code: 'K-38', category: 'boots', name: 'Salomon X-Pro', size: '38', pricePerDay: 200 },
-    { code: 'K-41', category: 'boots', name: 'Nordica Speed', size: '41', pricePerDay: 200 },
-    { code: 'K-42', category: 'boots', name: 'Nordica Speed', size: '42', pricePerDay: 200 },
-    { code: 'K-43', category: 'boots', name: 'Salomon Quest', size: '43', pricePerDay: 200 },
-    { code: 'ST-115', category: 'poles', name: 'Leki Rider', size: '115 cm', pricePerDay: 100 },
-    { code: 'ST-125', category: 'poles', name: 'Leki Carbon', size: '125 cm', pricePerDay: 100 },
-    { code: 'SN-01', category: 'sled', name: 'Дрвена санка Pro', size: 'Стандардна', pricePerDay: 200 },
-    { code: 'KC-M1', category: 'helmet', name: 'Uvex Alpine', size: 'M', pricePerDay: 150 },
-    { code: 'KC-L1', category: 'helmet', name: 'Smith Holt', size: 'L', pricePerDay: 150 },
-    { code: 'OC-01', category: 'goggles', name: 'Oakley Flight', size: 'Универзална', pricePerDay: 100 },
-    { code: 'RK-L1', category: 'gloves', name: 'Reusch Winter', size: 'L', pricePerDay: 100 }
-  ];
-
-  sampleItems.forEach((it, idx) => {
-    db.equipment.push({
-      id: 'eq_' + (idx + 1),
-      code: it.code,
-      category: it.category,
-      name: it.name,
-      size: it.size,
-      pricePerDay: it.pricePerDay,
-      status: 'available',
-      enabled: true,
-      timesRentedCount: 0,
-      notes: ''
-    });
-  });
+  const defaultQtyMap = {
+    skis: 25, board: 12, sled: 10, poles: 25, boots: 30,
+    helmet: 20, goggles: 15, gloves: 15, set: 15, suit: 12
+  };
+  db.equipment = Object.keys(CATEGORIES).map(key => ({
+    id: 'cat_' + key,
+    category: key,
+    totalQty: defaultQtyMap[key] || 10,
+    rentedQty: 0,
+    pricePerDay: DEFAULT_PRICES[key] || 300,
+    status: 'available',
+    enabled: true,
+    timesRentedCount: 0,
+    notes: ''
+  }));
 
   const startTime = Date.now() - 7200000;
   const expectedTime = new Date();
@@ -401,16 +475,16 @@ function seedInitialStock() {
       paymentMethod: 'cash',
       notes: 'Ски комплет',
       items: [
-        { equipmentId: 'eq_2', code: 'SK-160', category: 'skis', name: 'Elan Formula', size: '160 cm', dailyRate: 300, returned: false, returnedAt: null },
-        { equipmentId: 'eq_9', code: 'K-43', category: 'boots', name: 'Salomon Quest', size: '43', dailyRate: 200, returned: false, returnedAt: null },
-        { equipmentId: 'eq_11', code: 'ST-125', category: 'poles', name: 'Leki Carbon', size: '125 cm', dailyRate: 100, returned: false, returnedAt: null }
+        { category: 'skis', quantity: 1, returnedQuantity: 0, dailyRate: 300, returned: false, returnedAt: null },
+        { category: 'boots', quantity: 1, returnedQuantity: 0, dailyRate: 200, returned: false, returnedAt: null },
+        { category: 'poles', quantity: 1, returnedQuantity: 0, dailyRate: 100, returned: false, returnedAt: null }
       ]
     }
   ];
 
-  db.equipment.find(e => e.id === 'eq_2').status = 'rented';
-  db.equipment.find(e => e.id === 'eq_9').status = 'rented';
-  db.equipment.find(e => e.id === 'eq_11').status = 'rented';
+  db.equipment.find(e => e.category === 'skis').rentedQty = 1;
+  db.equipment.find(e => e.category === 'boots').rentedQty = 1;
+  db.equipment.find(e => e.category === 'poles').rentedQty = 1;
 
   saveToStorage();
 }
@@ -449,11 +523,15 @@ function updateLiveCounters() {
   });
 }
 
-function buildCategoryChipsHtml(activeKey, onClickExpr, isButtonType = false) {
+function buildCategoryChipsHtml(activeKey, onClickExpr, isButtonType = false, includeAll = true, qtyMap = null) {
   const typeAttr = isButtonType ? 'type="button" ' : '';
-  let html = `<button ${typeAttr}class="chip ${activeKey === 'all' ? 'active' : ''}" onclick="${onClickExpr('all')}"><span class="chip-label">Сите</span></button>`;
+  let html = includeAll
+    ? `<button ${typeAttr}class="chip ${activeKey === 'all' ? 'active' : ''}" onclick="${onClickExpr('all')}"><span class="chip-label">Сите</span></button>`
+    : '';
   for (const [key, cat] of Object.entries(CATEGORIES)) {
-    html += `<button ${typeAttr}class="chip ${activeKey === key ? 'active' : ''}" onclick="${onClickExpr(key)}"><span class="chip-emoji">${cat.icon}</span><span class="chip-label">${cat.name}</span></button>`;
+    const qty = qtyMap ? (qtyMap[key] || 0) : 0;
+    const qtySuffix = qty > 0 ? ` (${qty})` : '';
+    html += `<button ${typeAttr}class="chip ${activeKey === key ? 'active' : ''}" onclick="${onClickExpr(key)}"><span class="chip-emoji">${cat.icon}</span><span class="chip-label">${cat.name}${qtySuffix}</span></button>`;
   }
   return html;
 }
@@ -505,12 +583,28 @@ ${false ? `<div style="font-size: 0.8rem; color: ${isOverdue ? 'var(--danger)' :
 </div>` : ''}
 
         <div class="rental-items-list">
-          ${(r.items || []).map(item => `
-            <div class="rental-item-row ${item.returned ? 'item-returned' : ''}">
-              <span style="display:inline-flex; align-items:center; gap:6px;"><span class="chip-emoji">${CATEGORIES[item.category]?.icon || '🎿'}</span><span><strong>${escapeHtml(item.code)}</strong> (${escapeHtml(item.size)})</span></span>
-              ${item.returned ? '<span class="badge badge-success">Вратено</span>' : '<span class="badge badge-danger">Изнајмено</span>'}
-            </div>
-          `).join('')}
+          ${(r.items || []).map(item => {
+            const totalQty = item.quantity || 1;
+            const returnedQty = item.returned ? totalQty : (item.returnedQuantity || 0);
+            const remainingQty = Math.max(0, totalQty - returnedQty);
+            const isPartial = !item.returned && returnedQty > 0 && remainingQty > 0;
+            const cat = CATEGORIES[item.category];
+            const textLabel = isPartial && cat
+              ? `${cat.name.toUpperCase()} - ${remainingQty}/${totalQty} останати`
+              : formatRentalItemLabel(item);
+            const badgeHtml = item.returned
+              ? '<span class="badge badge-success">Вратено</span>'
+              : (isPartial
+                ? `<span class="badge badge-warning">${returnedQty}/${totalQty} Вратено</span>`
+                : '<span class="badge badge-danger">Изнајмено</span>');
+
+            return `
+              <div class="rental-item-row ${item.returned ? 'item-returned' : ''}">
+                <span style="display:inline-flex; align-items:center; gap:6px;"><span class="chip-emoji">${cat?.icon || '🎿'}</span><span><strong>${escapeHtml(textLabel)}</strong></span></span>
+                ${badgeHtml}
+              </div>
+            `;
+          }).join('')}
         </div>
 
         ${r.notes ? `
@@ -623,7 +717,7 @@ function renderDashboard() {
   let itemsOutCount = 0;
   let overdueCount = 0;
   activeRentals.forEach(r => {
-    const activeItems = (r.items || []).filter(i => !i.returned).length;
+    const activeItems = (r.items || []).reduce((s, i) => s + (i.returned ? 0 : Math.max(0, (i.quantity || 1) - (i.returnedQuantity || 0))), 0);
     itemsOutCount += activeItems;
     if (now > r.expectedReturnTime) overdueCount++;
   });
@@ -650,7 +744,7 @@ function renderDashboard() {
 
     if (query) {
       const clientText = `${r.clientSnapshot?.firstName || ''} ${r.clientSnapshot?.lastName || ''} ${r.clientSnapshot?.phone || ''} ${r.clientSnapshot?.cardNumber || ''} ${r.rentalCard || ''}`;
-      const itemsText = (r.items || []).map(i => `${i.code || ''} ${i.name || ''} ${i.size || ''}`).join(' ');
+      const itemsText = (r.items || []).map(i => `${CATEGORIES[i.category]?.name || ''} ${i.code || ''} ${i.name || ''} ${i.size || ''}`).join(' ');
       return matchesTranslitSearch(`${clientText} ${itemsText}`, query);
     }
     return true;
@@ -683,8 +777,10 @@ function renderDashboard() {
   if (stockContainer) {
     let stockHtml = '';
     for (const [key, cat] of Object.entries(CATEGORIES)) {
-      const totalInCat = (db.equipment || []).filter(e => e.category === key && e.enabled).length;
-      const availableInCat = (db.equipment || []).filter(e => e.category === key && e.enabled && e.status === 'available').length;
+      const catItems = (db.equipment || []).filter(e => e.category === key && e.enabled);
+      const totalInCat = catItems.reduce((s, e) => s + (e.totalQty ?? 1), 0);
+      const rentedInCat = catItems.reduce((s, e) => s + (e.rentedQty ?? (e.status === 'rented' ? 1 : 0)), 0);
+      const availableInCat = Math.max(0, totalInCat - rentedInCat);
       const pct = totalInCat > 0 ? Math.round((availableInCat / totalInCat) * 100) : 0;
 
       stockHtml += `
@@ -726,7 +822,7 @@ function renderRentalsTable() {
 
     if (query) {
       const clientText = `${r.clientSnapshot?.firstName || ''} ${r.clientSnapshot?.lastName || ''} ${r.clientSnapshot?.phone || ''} ${r.clientSnapshot?.cardNumber || ''} ${r.rentalCard || ''}`;
-      const itemsText = (r.items || []).map(i => `${i.code || ''} ${i.name || ''} ${i.size || ''}`).join(' ');
+      const itemsText = (r.items || []).map(i => `${CATEGORIES[i.category]?.name || ''} ${i.code || ''} ${i.name || ''} ${i.size || ''}`).join(' ');
       return matchesTranslitSearch(`${clientText} #${r.rentalNumber} ${itemsText}`, query);
     }
     return true;
@@ -756,7 +852,7 @@ function renderRentalsTable() {
 
       const itemsBadgeStr = (r.items || []).map(i => `
         <span class="badge ${i.returned ? 'badge-gray' : 'badge-primary'}" style="margin:2px;">
-          ${CATEGORIES[i.category]?.icon || '🎿'} ${i.code} (${i.size})
+          ${CATEGORIES[i.category]?.icon || '🎿'} ${escapeHtml(formatRentalItemLabel(i))}
         </span>
       `).join('');
 
@@ -781,39 +877,32 @@ function renderRentalsTable() {
 }
 
 // ==========================================
-// EQUIPMENT VIEW (Cards on Phone)
+// EQUIPMENT VIEW (Plain Piece Counts per Category)
 // ==========================================
 function renderEquipmentTable() {
   const query = (document.getElementById('equip-search')?.value || '').trim();
   const statusFilter = document.getElementById('equip-status-filter')?.value || 'all';
-  const sizeFilter = document.getElementById('equip-size-filter')?.value || 'all';
 
-  const sizes = Array.from(new Set((db.equipment || []).map(e => e.size))).filter(Boolean).sort();
-  const sizeSelect = document.getElementById('equip-size-filter');
-  if (sizeSelect && sizeSelect.options.length <= 1) {
-    sizes.forEach(s => {
-      const opt = document.createElement('option');
-      opt.value = s;
-      opt.textContent = s;
-      sizeSelect.appendChild(opt);
-    });
-  }
+  const catOrder = Object.keys(CATEGORIES);
 
   let list = (db.equipment || []).filter(e => {
+    const total = e.totalQty ?? 1;
+    const rented = e.rentedQty ?? 0;
+    const avail = Math.max(0, total - rented);
+
     if (activeEquipCategoryFilter !== 'all' && e.category !== activeEquipCategoryFilter) return false;
-    if (statusFilter === 'available' && (e.status !== 'available' || !e.enabled)) return false;
-    if (statusFilter === 'rented' && e.status !== 'rented') return false;
+    if (statusFilter === 'available' && (!e.enabled || avail <= 0)) return false;
+    if (statusFilter === 'rented' && rented <= 0) return false;
     if (statusFilter === 'disabled' && e.enabled) return false;
-    if (sizeFilter !== 'all' && e.size !== sizeFilter) return false;
 
     if (query) {
       const catName = CATEGORIES[e.category]?.name || '';
-      return matchesTranslitSearch(`${e.code || ''} ${e.name || ''} ${e.size || ''} ${e.notes || ''} ${catName}`, query);
+      return matchesTranslitSearch(`${catName} ${e.notes || ''}`, query);
     }
     return true;
   });
 
-  list.sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }));
+  list.sort((a, b) => catOrder.indexOf(a.category) - catOrder.indexOf(b.category));
 
   const mobContainer = document.getElementById('equip-mobile-list');
   const deskTbody = document.getElementById('equip-table-body');
@@ -826,24 +915,33 @@ function renderEquipmentTable() {
 
   if (mobContainer) {
     mobContainer.innerHTML = list.map(e => {
-      let badge = '<span class="badge badge-success">🟢 Достапно</span>';
+      const cat = CATEGORIES[e.category] || { name: e.category, icon: '🎿' };
+      const total = e.totalQty ?? 1;
+      const rented = e.rentedQty ?? 0;
+      const avail = Math.max(0, total - rented);
+
+      let badge = `<span class="badge badge-success">🟢 ${avail}/${total} слободни</span>`;
       if (!e.enabled) badge = '<span class="badge badge-gray">⚪ Исклучено</span>';
-      else if (e.status === 'rented') badge = '<span class="badge badge-danger">🔴 Изнајмено</span>';
+      else if (avail === 0) badge = `<span class="badge badge-danger">🔴 0/${total} слободни</span>`;
 
       return `
         <div class="data-card">
           <div class="data-card-header">
             <div>
-              <strong style="font-size:1.05rem; display:inline-flex; align-items:center; gap:6px;"><span class="chip-emoji">${CATEGORIES[e.category]?.icon || '🎿'}</span><span>${escapeHtml(e.code)}</span></strong>
-              <span style="font-size:0.85rem; color:var(--text-muted); margin-left:0.3rem;">(${e.size})</span>
-              <div style="font-size:0.85rem; color:var(--text); margin-top:0.15rem;">${e.name || CATEGORIES[e.category]?.name}</div>
+              <strong style="font-size:1.05rem; display:inline-flex; align-items:center; gap:6px;"><span class="chip-emoji">${cat.icon}</span><span>${escapeHtml(cat.name)}</span></strong>
+              ${e.notes ? `<div style="font-size:0.8rem; color:var(--text-muted); margin-top:0.15rem;">${escapeHtml(e.notes)}</div>` : ''}
             </div>
             ${badge}
           </div>
 
           <div class="data-card-row">
+            <span style="color:var(--text-muted);">Вкупно / Изнајмени:</span>
+            <strong>${total} / ${rented}</strong>
+          </div>
+
+          <div class="data-card-row">
             <span style="color:var(--text-muted);">Цена по ден:</span>
-            <strong>${e.pricePerDay.toFixed(1)}${getCurrencySymbol()}</strong>
+            <strong>${(e.pricePerDay || 0).toFixed(1)}${getCurrencySymbol()}</strong>
           </div>
 
           <div class="data-card-actions">
@@ -860,18 +958,25 @@ function renderEquipmentTable() {
 
   if (deskTbody) {
     deskTbody.innerHTML = list.map(e => {
-      let statusBadge = e.enabled ? (e.status === 'rented' ? '<span class="badge badge-danger">🔴 Изнајмено</span>' : '<span class="badge badge-success">🟢 Достапно</span>') : '<span class="badge badge-gray">⚪ Исклучено</span>';
+      const cat = CATEGORIES[e.category] || { name: e.category, icon: '🎿' };
+      const total = e.totalQty ?? 1;
+      const rented = e.rentedQty ?? 0;
+      const avail = Math.max(0, total - rented);
+      const statusBadge = !e.enabled
+        ? '<span class="badge badge-gray">⚪ Исклучено</span>'
+        : (avail === 0 ? '<span class="badge badge-danger">🔴 Нема залиха</span>' : '<span class="badge badge-success">🟢 Достапно</span>');
+
       return `
         <tr>
           <td>${statusBadge}</td>
-          <td><strong>${e.code}</strong></td>
-          <td>${CATEGORIES[e.category]?.icon || '🎿'} ${CATEGORIES[e.category]?.name || e.category}</td>
-          <td>${e.name || '-'}</td>
-          <td><strong>${e.size || '-'}</strong></td>
-          <td>${e.pricePerDay.toFixed(1)}${getCurrencySymbol()}</td>
+          <td><span style="display:inline-flex; align-items:center; gap:6px;"><span class="chip-emoji">${cat.icon}</span> <strong>${escapeHtml(cat.name)}</strong></span></td>
+          <td><strong>${total}</strong></td>
+          <td>${rented}</td>
+          <td><strong>${avail}</strong></td>
+          <td>${(e.pricePerDay || 0).toFixed(1)}${getCurrencySymbol()}</td>
           <td>${e.timesRentedCount || 0}</td>
           <td><input type="checkbox" ${e.enabled ? 'checked' : ''} onchange="toggleEquipmentEnabled('${e.id}', this.checked)"></td>
-          <td><span style="font-size:0.8rem; color:var(--text-muted);">${e.notes || '-'}</span></td>
+          <td><span style="font-size:0.8rem; color:var(--text-muted);">${escapeHtml(e.notes || '-')}</span></td>
           <td>
             <div style="display:flex; gap:0.3rem;">
               <button class="btn btn-secondary btn-sm" onclick="editEquipmentItem('${e.id}')">✏️</button>
@@ -891,7 +996,8 @@ function toggleEquipmentEnabled(id, enabled) {
     saveToStorage();
     renderEquipmentTable();
     renderDashboard();
-    showToast(`Опремата ${item.code} е ${enabled ? 'овозможена' : 'оневозможена'}!`, 'success');
+    const catName = CATEGORIES[item.category]?.name || item.category;
+    showToast(`Опремата "${catName}" е ${enabled ? 'овозможена' : 'оневозможена'}!`, 'success');
   }
 }
 
@@ -899,27 +1005,27 @@ function deleteEquipmentItem(id) {
   const item = db.equipment.find(e => e.id === id);
   if (!item) return;
 
-  if (item.status === 'rented') {
-    showToast('Не може да се избрише опрема која во моментов е ИЗНАЈМЕНА!', 'error');
+  if ((item.rentedQty || 0) > 0) {
+    showToast('Не може да се избрише опрема која во моментов има изнајмени парчиња!', 'error');
     return;
   }
 
-  if (confirm(`Дали сакате да ја избришете опремата ${item.code}?`)) {
+  const catName = CATEGORIES[item.category]?.name || item.category;
+  if (confirm(`Дали сакате да ја избришете опремата "${catName}"?`)) {
     db.equipment = db.equipment.filter(e => e.id !== id);
     saveToStorage();
     renderEquipmentTable();
     renderDashboard();
-    showToast(`Опремата ${item.code} е успешно избришана!`, 'success');
+    showToast(`Опремата "${catName}" е успешно избришана!`, 'success');
   }
 }
 
 function openNewEquipmentModal() {
   document.getElementById('equip-modal-title').innerHTML = '<span>🎿</span> Нова опрема';
   document.getElementById('eq-edit-id').value = '';
-  document.getElementById('eq-code').value = '';
-  document.getElementById('eq-name').value = '';
-  document.getElementById('eq-size').value = '';
-  document.getElementById('eq-price').value = db.settings.prices.skis || 300;
+  document.getElementById('eq-category').value = 'skis';
+  document.getElementById('eq-qty').value = 10;
+  document.getElementById('eq-price').value = getCategoryPrice('skis');
   document.getElementById('eq-notes').value = '';
   document.getElementById('eq-enabled').value = 'true';
   openModal('modal-equipment');
@@ -931,10 +1037,8 @@ function editEquipmentItem(id) {
 
   document.getElementById('equip-modal-title').innerHTML = '<span>✏️</span> Уреди опрема';
   document.getElementById('eq-edit-id').value = item.id;
-  document.getElementById('eq-code').value = item.code;
   document.getElementById('eq-category').value = item.category;
-  document.getElementById('eq-name').value = item.name || '';
-  document.getElementById('eq-size').value = item.size || '';
+  document.getElementById('eq-qty').value = item.totalQty ?? 1;
   document.getElementById('eq-price').value = item.pricePerDay;
   document.getElementById('eq-notes').value = item.notes || '';
   document.getElementById('eq-enabled').value = item.enabled ? 'true' : 'false';
@@ -943,91 +1047,53 @@ function editEquipmentItem(id) {
 
 function saveEquipmentItem() {
   const editId = document.getElementById('eq-edit-id').value;
-  const code = document.getElementById('eq-code').value.trim().toUpperCase();
   const category = document.getElementById('eq-category').value;
-  const name = document.getElementById('eq-name').value.trim();
-  const size = document.getElementById('eq-size').value.trim();
-  const price = parseFloat(document.getElementById('eq-price').value) || 300;
+  const totalQty = Math.max(0, parseInt(document.getElementById('eq-qty').value, 10) || 0);
+  const price = parseFloat(document.getElementById('eq-price').value);
   const notes = document.getElementById('eq-notes').value.trim();
   const enabled = document.getElementById('eq-enabled').value === 'true';
 
-  if (!code) {
-    showToast('Внесете уникатен код за опремата!', 'error');
-    return;
-  }
-
-  const existing = db.equipment.find(e => e.code.toUpperCase() === code && e.id !== editId);
-  if (existing) {
-    showToast(`Веќе постои опрема со кодот "${code}"!`, 'error');
-    return;
-  }
-
-  const payload = { code, category, name, size, pricePerDay: price, notes, enabled, status: 'available' };
+  const finalPrice = (!isNaN(price) && price >= 0) ? price : (DEFAULT_PRICES[category] || 300);
+  const catName = CATEGORIES[category]?.name || category;
 
   if (editId) {
     const item = db.equipment.find(e => e.id === editId);
-    Object.assign(item, payload);
-    showToast(`Опремата ${code} е успешно ажурирана!`, 'success');
+    if (item) {
+      item.category = category;
+      item.totalQty = totalQty;
+      item.pricePerDay = finalPrice;
+      item.notes = notes;
+      item.enabled = enabled;
+    }
+    showToast(`Опремата "${catName}" е успешно ажурирана!`, 'success');
   } else {
-    payload.id = 'eq_' + Date.now();
-    payload.timesRentedCount = 0;
-    db.equipment.push(payload);
-    showToast(`Опремата ${code} е успешно додадена!`, 'success');
+    const existing = db.equipment.find(e => e.category === category);
+    if (existing) {
+      existing.totalQty = (existing.totalQty || 0) + totalQty;
+      existing.pricePerDay = finalPrice;
+      if (notes) existing.notes = notes;
+      existing.enabled = enabled;
+      showToast(`Додадени +${totalQty} парчиња во "${catName}" (Вкупно: ${existing.totalQty})!`, 'success');
+    } else {
+      db.equipment.push({
+        id: 'cat_' + category,
+        category,
+        totalQty,
+        rentedQty: 0,
+        pricePerDay: finalPrice,
+        status: 'available',
+        enabled,
+        timesRentedCount: 0,
+        notes
+      });
+      showToast(`Опремата "${catName}" (${totalQty}) е успешно додадена!`, 'success');
+    }
   }
 
   saveToStorage();
   closeModal('modal-equipment');
   renderEquipmentTable();
   renderDashboard();
-}
-
-function openBulkAddModal() {
-  document.getElementById('bulk-eq-prefix').value = '';
-  document.getElementById('bulk-eq-start').value = 1;
-  document.getElementById('bulk-eq-count').value = 5;
-  document.getElementById('bulk-eq-name').value = '';
-  document.getElementById('bulk-eq-size').value = '';
-  document.getElementById('bulk-eq-price').value = 300;
-  openModal('modal-bulk-equip');
-}
-
-function confirmBulkAddEquipment() {
-  const category = document.getElementById('bulk-eq-category').value;
-  let prefix = document.getElementById('bulk-eq-prefix').value.trim().toUpperCase();
-  const startNum = parseInt(document.getElementById('bulk-eq-start').value) || 1;
-  const count = parseInt(document.getElementById('bulk-eq-count').value) || 1;
-  const name = document.getElementById('bulk-eq-name').value.trim();
-  const size = document.getElementById('bulk-eq-size').value.trim();
-  const price = parseFloat(document.getElementById('bulk-eq-price').value) || 300;
-
-  if (!prefix) prefix = category.substring(0, 2).toUpperCase();
-
-  let addedCount = 0;
-  for (let i = 0; i < count; i++) {
-    const num = startNum + i;
-    const code = `${prefix}-${num < 10 ? '0' : ''}${num}`;
-    if (!db.equipment.some(e => e.code === code)) {
-      db.equipment.push({
-        id: 'eq_' + Date.now() + '_' + i,
-        code: code,
-        category: category,
-        name: name,
-        size: size,
-        pricePerDay: price,
-        status: 'available',
-        enabled: true,
-        timesRentedCount: 0,
-        notes: ''
-      });
-      addedCount++;
-    }
-  }
-
-  saveToStorage();
-  closeModal('modal-bulk-equip');
-  renderEquipmentTable();
-  renderDashboard();
-  showToast(`Успешно додадени ${addedCount} парчиња опрема!`, 'success');
 }
 
 function openBulkPriceModal() {
@@ -1046,6 +1112,11 @@ function confirmBulkPriceUpdate() {
   db.equipment.forEach(e => {
     if (cat === 'all' || e.category === cat) e.pricePerDay = newPrice;
   });
+  if (db.settings && db.settings.prices) {
+    for (const k of Object.keys(CATEGORIES)) {
+      if (cat === 'all' || k === cat) db.settings.prices[k] = newPrice;
+    }
+  }
 
   saveToStorage();
   closeModal('modal-bulk-price');
@@ -1307,14 +1378,14 @@ function openClientDetailsModal(clientId) {
           </div>
           <div style="display: flex; flex-direction: column; gap: 0.4rem;">
             ${items.map((item, idx) => {
-        const sizeStr = item.size ? ` (${item.size})` : '';
-        const nameStr = item.name ? ` <span style="color:var(--text-muted); font-size:0.8rem; margin-left:0.25rem;">${item.name}</span>` : '';
+        const label = formatRentalItemLabel(item);
+        const icon = CATEGORIES[item.category]?.icon || '🎿';
         if (item.returned) {
           return `
                   <div style="background-color: var(--surface); border: 1px solid var(--surface-border); border-radius: var(--radius-sm); padding: 0.5rem 0.65rem; opacity: 0.6; display:flex; justify-content:space-between; align-items:center; font-size:0.85rem;">
                     <div style="display:flex; align-items:center; gap: 0.5rem;">
                       <span style="font-weight:700; color:var(--text-muted); min-width:1.3rem;">${idx + 1}.</span>
-                      <span><s>${item.code}${sizeStr}</s>${nameStr}</span>
+                      <span><s>${icon} ${escapeHtml(label)}</s></span>
                     </div>
                     <span class="badge badge-success">Вратено</span>
                   </div>
@@ -1324,7 +1395,7 @@ function openClientDetailsModal(clientId) {
                 <div style="background-color: var(--surface); border: 1px solid var(--surface-border); border-radius: var(--radius-sm); padding: 0.5rem 0.65rem; display:flex; align-items:center; justify-content:space-between; font-size:0.85rem;">
                   <div style="display:flex; align-items:center; gap: 0.5rem;">
                     <span style="font-weight:700; color:var(--text-muted); min-width:1.3rem;">${idx + 1}.</span>
-                    <span><strong>${item.code}</strong>${sizeStr}${nameStr}</span>
+                    <span>${icon} <strong>${escapeHtml(label)}</strong></span>
                   </div>
                   <span class="badge badge-danger">Активно</span>
                 </div>
@@ -1347,7 +1418,7 @@ function openClientDetailsModal(clientId) {
       <div style="background:var(--bg); padding:0.5rem; border-radius:var(--radius-sm); font-size:0.8rem; display:flex; justify-content:space-between;">
         <div>
           <strong>${new Date(r.startTime).toLocaleDateString('mk-MK')}</strong>
-          <div style="color:var(--text-muted);">${(r.items || []).map(i => i.code).join(', ')}</div>
+          <div style="color:var(--text-muted);">${(r.items || []).map(i => formatRentalItemLabel(i)).join(', ')}</div>
         </div>
         <div style="text-align:right;">
           <strong>${r.totalAmount.toFixed(1)}${getCurrencySymbol()}</strong>
@@ -1364,7 +1435,8 @@ function openClientDetailsModal(clientId) {
 // NEW RENTAL MODAL FLOW
 // ==========================================
 function openNewRentalModal() {
-  newRentalState = { clientId: null, selectedItems: [] };
+  newRentalState = { clientId: null, selectedQuantities: {} };
+  currentRentalCatFilter = 'skis';
 
   document.getElementById('nr-client-search').value = '';
   document.getElementById('nr-client-dropdown').style.display = 'none';
@@ -1381,8 +1453,9 @@ function openNewRentalModal() {
   document.getElementById('nr-expected-time').value = toDatetimeLocal(closing);
 
   setupRentalCategoryChips();
-  filterRentalAvailableEquipment();
+  updateRentalQtyPicker();
   renderSelectedRentalItems();
+  calculateRentalPrice();
 
   document.getElementById('nr-pay-status').value = 'unpaid';
   document.getElementById('nr-pay-method-group').style.display = 'none';
@@ -1393,22 +1466,69 @@ function openNewRentalModal() {
   openModal('modal-new-rental');
 }
 
+let currentRentalCatFilter = 'skis';
+
 function setupRentalCategoryChips() {
   const container = document.getElementById('nr-category-chips');
   if (!container) return;
   container.innerHTML = buildCategoryChipsHtml(
-    'all',
+    currentRentalCatFilter,
     (key) => `filterRentalCatChip('${key}', this)`,
-    true
+    true,
+    false,
+    newRentalState.selectedQuantities
   );
 }
 
-let currentRentalCatFilter = 'all';
 function filterRentalCatChip(cat, el) {
   currentRentalCatFilter = cat;
-  document.querySelectorAll('#nr-category-chips .chip').forEach(c => c.classList.remove('active'));
-  el.classList.add('active');
-  filterRentalAvailableEquipment();
+  setupRentalCategoryChips();
+  updateRentalQtyPicker();
+}
+
+function updateRentalQtyPicker() {
+  const catKey = currentRentalCatFilter || 'skis';
+  const cat = CATEGORIES[catKey] || { name: catKey, icon: '🎿' };
+  const qty = newRentalState.selectedQuantities[catKey] || 0;
+  const price = getCategoryPrice(catKey);
+
+  const iconEl = document.getElementById('nr-picker-icon');
+  const nameEl = document.getElementById('nr-picker-name');
+  const priceEl = document.getElementById('nr-picker-price');
+  const valEl = document.getElementById('nr-qty-value');
+
+  if (iconEl) iconEl.textContent = cat.icon;
+  if (nameEl) nameEl.textContent = cat.name;
+  if (priceEl) priceEl.textContent = `${price.toFixed(0)}${getCurrencySymbol()} / ден`;
+  if (valEl) valEl.value = qty;
+}
+
+function changeRentalCategoryQty(delta) {
+  const catKey = currentRentalCatFilter || 'skis';
+  const current = newRentalState.selectedQuantities[catKey] || 0;
+  setRentalCategoryQty(current + delta, catKey);
+}
+
+function setRentalCategoryQty(rawVal, catKeyOverride = null) {
+  const catKey = catKeyOverride || currentRentalCatFilter || 'skis';
+  const qty = Math.max(0, parseInt(rawVal, 10) || 0);
+  if (qty === 0) {
+    delete newRentalState.selectedQuantities[catKey];
+  } else {
+    newRentalState.selectedQuantities[catKey] = qty;
+  }
+  setupRentalCategoryChips();
+  updateRentalQtyPicker();
+  renderSelectedRentalItems();
+  calculateRentalPrice();
+}
+
+function removeRentalCategoryItem(catKey) {
+  delete newRentalState.selectedQuantities[catKey];
+  setupRentalCategoryChips();
+  updateRentalQtyPicker();
+  renderSelectedRentalItems();
+  calculateRentalPrice();
 }
 
 function searchRentalClients() {
@@ -1496,91 +1616,34 @@ function saveInlineNewClient() {
   showToast(`Новиот клиент ${fname} ${lname} е успешно додаден!`, 'success');
 }
 
-function filterRentalAvailableEquipment() {
-  const query = (document.getElementById('nr-equip-search')?.value || '').trim();
-  const listContainer = document.getElementById('nr-available-equip-list');
-
-  const available = (db.equipment || []).filter(e => {
-    if (e.status !== 'available' || !e.enabled) return false;
-    if (newRentalState.selectedItems.some(si => si.id === e.id)) return false;
-    if (currentRentalCatFilter !== 'all' && e.category !== currentRentalCatFilter) return false;
-    if (query) return matchesTranslitSearch(`${e.code || ''} ${e.name || ''} ${e.size || ''}`, query);
-    return true;
-  });
-
-  if (available.length === 0) {
-    listContainer.innerHTML = '<div style="grid-column: 1/-1; color: var(--text-muted); font-size: 0.8rem; padding: 0.4rem;">Нема опрема.</div>';
-    return;
-  }
-
-  listContainer.innerHTML = available.map(e => `
-    <div style="background: var(--surface); border: 1px solid var(--surface-border); border-radius: var(--radius-sm); padding: 0.4rem 0.5rem; display:flex; justify-content:space-between; align-items:center; cursor:pointer;"
-         onclick="addEquipmentToRental('${e.id}')">
-      <div>
-        <strong>${e.code}</strong> (${e.size})
-      </div>
-      <button type="button" class="btn btn-primary btn-sm" style="min-height:30px; padding:0.15rem 0.5rem;">+</button>
-    </div>
-  `).join('');
-}
-
-function handleQuickAddEquipment(event) {
-  if (event.key === 'Enter') {
-    event.preventDefault();
-    const code = translitToLatin(event.target.value.trim());
-    if (!code) return;
-
-    const found = db.equipment.find(e => translitToLatin(e.code || '') === code && e.status === 'available' && e.enabled);
-    if (found) {
-      addEquipmentToRental(found.id);
-      event.target.value = '';
-      filterRentalAvailableEquipment();
-    }
-  }
-}
-
-function addEquipmentToRental(id) {
-  const item = db.equipment.find(e => e.id === id);
-  if (!item) return;
-
-  newRentalState.selectedItems.push({
-    id: item.id,
-    code: item.code,
-    category: item.category,
-    name: item.name,
-    size: item.size,
-    pricePerDay: item.pricePerDay
-  });
-
-  filterRentalAvailableEquipment();
-  renderSelectedRentalItems();
-  calculateRentalPrice();
-}
-
-function removeEquipmentFromRental(id) {
-  newRentalState.selectedItems = newRentalState.selectedItems.filter(i => i.id !== id);
-  filterRentalAvailableEquipment();
-  renderSelectedRentalItems();
-  calculateRentalPrice();
-}
-
 function renderSelectedRentalItems() {
   const container = document.getElementById('nr-selected-items-table');
-  document.getElementById('nr-selected-count').textContent = newRentalState.selectedItems.length;
+  const entries = Object.entries(newRentalState.selectedQuantities || {}).filter(([, q]) => q > 0);
+  const totalPieces = entries.reduce((sum, [, q]) => sum + q, 0);
+  document.getElementById('nr-selected-count').textContent = totalPieces;
 
-  if (newRentalState.selectedItems.length === 0) {
+  if (entries.length === 0) {
     container.innerHTML = '<div style="padding: 0.5rem; font-size: 0.8rem; color: var(--text-muted); text-align:center;">Нема избрано опрема.</div>';
     return;
   }
 
   container.innerHTML = `
     <div style="display:flex; flex-direction:column; gap:0.35rem; padding:0.35rem;">
-      ${newRentalState.selectedItems.map(item => `
-        <div style="display:flex; justify-content:space-between; align-items:center; background:var(--color-surface-secondary); padding:8px 12px; border-radius:var(--radius-md); font-size:0.85rem; border:1px solid var(--color-border);">
-          <span style="display:flex; align-items:center; gap:6px;"><span class="chip-emoji">${CATEGORIES[item.category]?.icon || '🎿'}</span> <strong>${item.code}</strong> <span style="color:var(--color-text-secondary);">${item.name ? item.name + ' · ' : ''}(${item.size})</span></span>
-          <button type="button" class="btn btn-danger btn-sm" onclick="removeEquipmentFromRental('${item.id}')" style="min-height:28px; width:28px; padding:0; border-radius:var(--radius-sm); font-size:12px; line-height:1;">✕</button>
-        </div>
-      `).join('')}
+      ${entries.map(([catKey, qty]) => {
+        const cat = CATEGORIES[catKey] || { name: catKey, icon: '🎿' };
+        const label = `${cat.name.toUpperCase()} - ${formatQtyText(catKey, qty)}`;
+        const price = getCategoryPrice(catKey);
+        return `
+          <div style="display:flex; justify-content:space-between; align-items:center; background:var(--color-surface-secondary); padding:8px 12px; border-radius:var(--radius-md); font-size:0.85rem; border:1px solid var(--color-border);">
+            <span style="display:flex; align-items:center; gap:6px;"><span class="chip-emoji">${cat.icon}</span> <strong>${escapeHtml(label)}</strong> <span style="color:var(--color-text-secondary);">(${(price * qty).toFixed(0)}${getCurrencySymbol()}/д)</span></span>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <button type="button" class="btn btn-secondary btn-sm" onclick="setRentalCategoryQty(${qty - 1}, '${catKey}')" style="min-height:28px; width:28px; padding:0; border-radius:var(--radius-sm); font-size:14px; line-height:1;">−</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="setRentalCategoryQty(${qty + 1}, '${catKey}')" style="min-height:28px; width:28px; padding:0; border-radius:var(--radius-sm); font-size:14px; line-height:1;">+</button>
+              <button type="button" class="btn btn-danger btn-sm" onclick="removeRentalCategoryItem('${catKey}')" style="min-height:28px; width:28px; padding:0; border-radius:var(--radius-sm); font-size:12px; line-height:1;">✕</button>
+            </div>
+          </div>
+        `;
+      }).join('')}
     </div>
   `;
 }
@@ -1616,9 +1679,11 @@ function calculateRentalPrice() {
 
   const days = calculateDaysBetween(startVal, expVal);
   let sum = 0;
-  newRentalState.selectedItems.forEach(i => {
-    sum += (i.pricePerDay || 1.0) * days;
-  });
+  for (const [catKey, qty] of Object.entries(newRentalState.selectedQuantities || {})) {
+    if (qty > 0) {
+      sum += getCategoryPrice(catKey) * qty * days;
+    }
+  }
 
   document.getElementById('nr-total-amount').value = sum.toFixed(1);
 }
@@ -1633,7 +1698,8 @@ function confirmSaveNewRental() {
     showToast('Изберете клиент за изнајмувањето!', 'error');
     return;
   }
-  if (newRentalState.selectedItems.length === 0) {
+  const selectedEntries = Object.entries(newRentalState.selectedQuantities || {}).filter(([, q]) => q > 0);
+  if (selectedEntries.length === 0) {
     showToast('Изберете барем едно парче опрема!', 'error');
     return;
   }
@@ -1670,23 +1736,21 @@ function confirmSaveNewRental() {
     paidAt: isPaid ? Date.now() : null,
     paymentMethod: paymentMethod,
     notes: notes,
-    items: newRentalState.selectedItems.map(si => ({
-      equipmentId: si.id,
-      code: si.code,
-      category: si.category,
-      name: si.name,
-      size: si.size,
-      dailyRate: si.pricePerDay,
+    items: selectedEntries.map(([catKey, qty]) => ({
+      category: catKey,
+      quantity: qty,
+      returnedQuantity: 0,
+      dailyRate: getCategoryPrice(catKey),
       returned: false,
       returnedAt: null
     }))
   };
 
   newRental.items.forEach(i => {
-    const eq = db.equipment.find(e => e.id === i.equipmentId);
+    const eq = db.equipment.find(e => e.category === i.category);
     if (eq) {
-      eq.status = 'rented';
-      eq.timesRentedCount = (eq.timesRentedCount || 0) + 1;
+      eq.rentedQty = (eq.rentedQty || 0) + (i.quantity || 1);
+      eq.timesRentedCount = (eq.timesRentedCount || 0) + (i.quantity || 1);
     }
   });
 
@@ -1712,24 +1776,35 @@ function openReturnModal(rentalId) {
 
   const itemsContainer = document.getElementById('ret-items-list');
   itemsContainer.innerHTML = (rental.items || []).map((item, idx) => {
-    if (item.returned) {
-      return `
-        <div style="background-color: var(--surface); border: 1px solid var(--surface-border); border-radius: var(--radius-sm); padding: 0.4rem; opacity: 0.6; display:flex; justify-content:space-between; font-size:0.8rem;">
-          <span><s>${item.code} (${item.size})</s></span>
-          <span class="badge badge-success">Вратено</span>
-        </div>
-      `;
-    }
+    const totalQty = item.quantity || 1;
+    const returnedQty = item.returned ? totalQty : (item.returnedQuantity || 0);
+    const cat = CATEGORIES[item.category];
+    const icon = cat?.icon || '🎿';
+    const catTitle = (cat?.name || item.category || 'Опрема').toUpperCase();
 
-    return `
-      <label style="background-color: var(--surface); border: 1px solid var(--surface-border); border-radius: var(--radius-sm); padding: 0.5rem; display:flex; align-items:center; justify-content:space-between; cursor:pointer;">
-        <div style="display:flex; align-items:center; gap: 0.4rem; font-size:0.85rem;">
-          <input type="checkbox" class="ret-item-check" data-idx="${idx}" checked>
-          <span><strong>${item.code}</strong> (${item.size})</span>
-        </div>
-        <span class="badge badge-danger">Се враќа</span>
-      </label>
-    `;
+    const rows = [];
+    for (let pieceNum = 1; pieceNum <= totalQty; pieceNum++) {
+      const pieceLabel = totalQty > 1 ? `${catTitle} #${pieceNum}` : catTitle;
+      if (pieceNum <= returnedQty) {
+        rows.push(`
+          <div style="background-color: var(--surface); border: 1px solid var(--surface-border); border-radius: var(--radius-sm); padding: 0.45rem 0.55rem; opacity: 0.55; display:flex; justify-content:space-between; align-items:center; font-size:0.82rem;">
+            <span style="display:inline-flex; align-items:center; gap:6px;"><span class="chip-emoji">${icon}</span> <s>${escapeHtml(pieceLabel)}</s></span>
+            <span class="badge badge-success">Вратено</span>
+          </div>
+        `);
+      } else {
+        rows.push(`
+          <label style="background-color: var(--surface); border: 1px solid var(--surface-border); border-radius: var(--radius-sm); padding: 0.5rem 0.6rem; display:flex; align-items:center; justify-content:space-between; cursor:pointer;">
+            <div style="display:flex; align-items:center; gap: 0.5rem; font-size:0.85rem;">
+              <input type="checkbox" class="ret-item-check" data-idx="${idx}" checked>
+              <span style="display:inline-flex; align-items:center; gap:6px;"><span class="chip-emoji">${icon}</span> <strong>${escapeHtml(pieceLabel)}</strong></span>
+            </div>
+            <span class="badge badge-danger">Се враќа</span>
+          </label>
+        `);
+      }
+    }
+    return rows.join('');
   }).join('');
 
   document.getElementById('ret-final-amount').textContent = rental.totalAmount.toFixed(1) + getCurrencySymbol();
@@ -1751,31 +1826,54 @@ function onReturnPayStatusChange() {
   }
 }
 
+function toggleAllReturnCheckboxes(checked) {
+  document.querySelectorAll('#ret-items-list .ret-item-check').forEach(cb => {
+    cb.checked = checked;
+  });
+}
+
 function confirmReturnRental() {
   const rentalId = document.getElementById('ret-rental-id').value;
   const rental = db.rentals.find(r => r.id === rentalId);
   if (!rental) return;
 
   const checkboxes = document.querySelectorAll('.ret-item-check');
+  const countByIdx = {};
   let anyChecked = false;
   const now = Date.now();
 
   checkboxes.forEach(cb => {
     if (cb.checked) {
       anyChecked = true;
-      const idx = parseInt(cb.getAttribute('data-idx'));
-      const item = rental.items[idx];
-      item.returned = true;
-      item.returnedAt = now;
-
-      const eq = db.equipment.find(e => e.id === item.equipmentId);
-      if (eq) eq.status = 'available';
+      const idx = parseInt(cb.getAttribute('data-idx'), 10);
+      countByIdx[idx] = (countByIdx[idx] || 0) + 1;
     }
   });
 
   if (!anyChecked) {
     showToast('Штиклирајте барем едно парче опрема за враќање!', 'error');
     return;
+  }
+
+  for (const [idxStr, retCount] of Object.entries(countByIdx)) {
+    const item = rental.items[parseInt(idxStr, 10)];
+    if (!item) continue;
+    const totalQty = item.quantity || 1;
+    const alreadyReturned = item.returnedQuantity || 0;
+    const remaining = Math.max(0, totalQty - alreadyReturned);
+    const actualRet = Math.min(remaining, retCount);
+
+    item.returnedQuantity = alreadyReturned + actualRet;
+    if (item.returnedQuantity >= totalQty) {
+      item.returned = true;
+      item.returnedAt = now;
+    }
+
+    const eq = db.equipment.find(e => (item.equipmentId && e.id === item.equipmentId) || e.category === item.category);
+    if (eq) {
+      eq.rentedQty = Math.max(0, (eq.rentedQty || 0) - actualRet);
+      if (eq.rentedQty === 0) eq.status = 'available';
+    }
   }
 
   const allReturned = rental.items.every(i => i.returned);
@@ -1947,9 +2045,10 @@ function generateReport() {
     else unpaidRev += r.totalAmount || 0;
 
     (r.items || []).forEach(i => {
+      const qty = i.quantity || 1;
       if (catStats[i.category]) {
-        catStats[i.category].count++;
-        catStats[i.category].revenue += (i.dailyRate || 1.0);
+        catStats[i.category].count += qty;
+        catStats[i.category].revenue += (i.dailyRate || 1.0) * qty;
       }
     });
   });
@@ -1984,7 +2083,7 @@ function setupSettingsPrices() {
   document.getElementById('setting-currency').value = db.settings.currency || 'MKD';
   document.getElementById('setting-closing-time').value = db.settings.closingTime || '17:00';
 
-  const catDefaults = { skis: 300, board: 300, sled: 200, poles: 100, boots: 200, helmet: 150, goggles: 100, gloves: 100 };
+  const catDefaults = { ...DEFAULT_PRICES };
   if (!db.settings.prices) db.settings.prices = { ...catDefaults };
   container.innerHTML = Object.entries(CATEGORIES).map(([key, cat]) => {
     const price = (db.settings.prices && db.settings.prices[key]) ?? catDefaults[key] ?? 300;
@@ -2162,9 +2261,12 @@ function exportToCSV(filename, rows) {
 }
 
 function exportEquipmentCSV() {
-  const rows = [['Код', 'Категорија', 'Модел', 'Големина', 'Цена_по_ден', 'Статус', 'Вклучено']];
+  const rows = [['Категорија', 'Вкупно', 'Изнајмени', 'Достапни', 'Цена_по_ден', 'Вклучено']];
   (db.equipment || []).forEach(e => {
-    rows.push([e.code, e.category, e.name, e.size, e.pricePerDay, e.status, e.enabled ? 'ДА' : 'НЕ']);
+    const total = e.totalQty ?? 1;
+    const rented = e.rentedQty ?? 0;
+    const avail = Math.max(0, total - rented);
+    rows.push([CATEGORIES[e.category]?.name || e.category, total, rented, avail, e.pricePerDay, e.enabled ? 'ДА' : 'НЕ']);
   });
   exportToCSV('skirent_oprema.csv', rows);
 }
@@ -2265,10 +2367,10 @@ async function resetAllData() {
         settings: {
           currency: 'MKD',
           closingTime: '17:00',
-          prices: { skis: 300, board: 300, sled: 200, poles: 100, boots: 200, helmet: 150, goggles: 100, gloves: 100 }
+          prices: { ...DEFAULT_PRICES }
         }
       };
-      newRentalState = { clientId: null, selectedItems: [] };
+      newRentalState = { clientId: null, selectedQuantities: {} };
 
       await saveToStorage();
       try { localStorage.removeItem(STORAGE_KEY); } catch (_) { }
@@ -2298,9 +2400,10 @@ async function clearRentalsData() {
   }
   try {
     db.rentals = [];
-    newRentalState = { clientId: null, selectedItems: [] };
+    newRentalState = { clientId: null, selectedQuantities: {} };
     // Release rented equipment back to available
     (db.equipment || []).forEach(eq => {
+      eq.rentedQty = 0;
       if (eq.status === 'rented') eq.status = 'available';
     });
     await saveToStorage();
@@ -2324,7 +2427,7 @@ async function clearEquipmentData() {
   try {
     db.equipment = [];
     db.isInitialized = true; // Prevent initApp from auto-reseeding demo equipment
-    if (newRentalState) newRentalState.selectedItems = [];
+    if (newRentalState) newRentalState.selectedQuantities = {};
     await saveToStorage();
     setupCategoryChips();
     renderEquipmentTable();

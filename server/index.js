@@ -88,6 +88,8 @@ db.exec(`
     status           TEXT NOT NULL DEFAULT 'available',
     enabled          INTEGER NOT NULL DEFAULT 1,
     timesRentedCount INTEGER NOT NULL DEFAULT 0,
+    totalQty         INTEGER NOT NULL DEFAULT 1,
+    rentedQty        INTEGER NOT NULL DEFAULT 0,
     notes            TEXT NOT NULL DEFAULT '',
     createdAt        INTEGER NOT NULL DEFAULT 0
   );
@@ -112,6 +114,13 @@ db.exec(`
 `);
 
 // Ensure new columns exist on existing databases
+const eqCols = db.prepare('PRAGMA table_info(equipment)').all().map(c => c.name);
+if (!eqCols.includes('totalQty')) {
+  db.exec('ALTER TABLE equipment ADD COLUMN totalQty INTEGER NOT NULL DEFAULT 1');
+}
+if (!eqCols.includes('rentedQty')) {
+  db.exec('ALTER TABLE equipment ADD COLUMN rentedQty INTEGER NOT NULL DEFAULT 0');
+}
 const rentalCols = db.prepare('PRAGMA table_info(rentals)').all().map(c => c.name);
 if (!rentalCols.includes('rentalCard')) {
   db.exec("ALTER TABLE rentals ADD COLUMN rentalCard TEXT NOT NULL DEFAULT ''");
@@ -144,6 +153,8 @@ function rowToEquipment(row) {
     status: row.status || 'available',
     enabled: row.enabled === 1 || row.enabled === true,
     timesRentedCount: row.timesRentedCount || 0,
+    totalQty: row.totalQty ?? 1,
+    rentedQty: row.rentedQty ?? 0,
     notes: row.notes || '',
     createdAt: row.createdAt || 0,
   };
@@ -243,9 +254,9 @@ const replaceState = transaction((state) => {
   db.prepare('DELETE FROM equipment').run();
   const insEq = db.prepare(`
     INSERT OR REPLACE INTO equipment
-      (id, code, category, name, size, pricePerDay, status, enabled, timesRentedCount, notes, createdAt)
+      (id, code, category, name, size, pricePerDay, status, enabled, timesRentedCount, totalQty, rentedQty, notes, createdAt)
     VALUES
-      (@id, @code, @category, @name, @size, @pricePerDay, @status, @enabled, @timesRentedCount, @notes, @createdAt)
+      (@id, @code, @category, @name, @size, @pricePerDay, @status, @enabled, @timesRentedCount, @totalQty, @rentedQty, @notes, @createdAt)
   `);
   for (const e of (state.equipment || [])) {
     insEq.run({
@@ -258,6 +269,8 @@ const replaceState = transaction((state) => {
       status: e.status || 'available',
       enabled: e.enabled !== false ? 1 : 0,
       timesRentedCount: e.timesRentedCount ?? e.timesRented ?? 0,
+      totalQty: e.totalQty ?? 1,
+      rentedQty: e.rentedQty ?? (e.status === 'rented' ? 1 : 0),
       notes: e.notes ?? e.comment ?? '',
       createdAt: e.createdAt || Date.now(),
     });
