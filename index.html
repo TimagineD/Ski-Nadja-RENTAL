@@ -2736,15 +2736,34 @@
         .replace(/'/g, '&#39;');
     }
 
-    // Global Error Listeners to show red toast for any application error
+    // Global Error Listeners to show red toast for application errors (ignoring external browser extension noise)
+    function isExternalExtensionError(msg, filename, errObj) {
+      const m = String(msg || '');
+      const f = String(filename || '');
+      const s = String(errObj && errObj.stack ? errObj.stack : '');
+      if (f && /^(safari-extension|safari-web-extension|chrome-extension|moz-extension|webkit-masked-url):/i.test(f)) return true;
+      if (/^(safari-extension|safari-web-extension|chrome-extension|moz-extension|webkit-masked-url):/i.test(s)) return true;
+      if ((m === 'Script error.' || m === 'Script error') && !f) return true;
+      if (m.includes('window.ethereum')) return true;
+      return false;
+    }
+
     window.addEventListener('error', (event) => {
       const msg = event.message || 'Неочекувана грешка во апликацијата';
+      if (isExternalExtensionError(msg, event.filename, event.error)) {
+        console.warn('Ignored external extension error:', msg, event.filename || '');
+        return;
+      }
       showToast('Грешка: ' + msg, 'error');
     });
 
     window.addEventListener('unhandledrejection', (event) => {
       const reason = event.reason;
       const msg = reason ? (reason.message || String(reason)) : 'Необработена грешка';
+      if (isExternalExtensionError(msg, '', reason)) {
+        console.warn('Ignored external extension rejection:', msg);
+        return;
+      }
       showToast('Грешка: ' + msg, 'error');
     });
 
@@ -3221,9 +3240,71 @@
       `;
     }
 
+    // ==========================================
+    // TRANSLITERATED SEARCH (Cyrillic <-> Latin)
+    // ==========================================
+    const CYR_LAT_MAP = {
+      'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'д': 'd',
+      'ѓ': 'gj', 'е': 'e', 'ж': 'zh', 'з': 'z', 'ѕ': 'dz',
+      'и': 'i', 'ј': 'j', 'к': 'k', 'л': 'l', 'љ': 'lj',
+      'м': 'm', 'н': 'n', 'њ': 'nj', 'о': 'o', 'п': 'p',
+      'р': 'r', 'с': 's', 'т': 't', 'ќ': 'kj', 'у': 'u',
+      'ф': 'f', 'х': 'h', 'ц': 'c', 'ч': 'ch', 'џ': 'dz',
+      'ш': 'sh',
+      'ђ': 'dj', 'ћ': 'c', 'й': 'j', 'ю': 'ju', 'я': 'ja',
+      'ё': 'e', 'щ': 'sht', 'ъ': 'a', 'ь': '', 'ы': 'i', 'э': 'e',
+      'š': 'sh', 'č': 'ch', 'ć': 'c', 'ž': 'zh', 'đ': 'dj'
+    };
+
+    function translitToLatin(str) {
+      const lower = String(str || '').normalize('NFC').toLowerCase();
+      let out = '';
+      for (let i = 0; i < lower.length; i++) {
+        const ch = lower[i];
+        out += CYR_LAT_MAP[ch] !== undefined ? CYR_LAT_MAP[ch] : ch;
+      }
+      return out.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    }
+
+    function getTranslitForms(str) {
+      const strict = translitToLatin(str);
+      const relaxed = strict
+        .replace(/dzh/g, 'dz')
+        .replace(/sh/g, 's')
+        .replace(/ch/g, 'c')
+        .replace(/zh/g, 'z')
+        .replace(/gj/g, 'g')
+        .replace(/kj/g, 'k')
+        .replace(/q/g, 'k')
+        .replace(/w/g, 'v')
+        .replace(/x/g, 'ks')
+        .replace(/y/g, 'j');
+      const alt = strict
+        .replace(/dzh/g, 'dj')
+        .replace(/sh/g, 's')
+        .replace(/ch/g, 'c')
+        .replace(/zh/g, 'z')
+        .replace(/kj/g, 'c')
+        .replace(/gj/g, 'dj')
+        .replace(/dz/g, 'dj')
+        .replace(/y/g, 'j');
+      return [strict, relaxed, alt];
+    }
+
+    function matchesTranslitSearch(haystack, query) {
+      const q = String(query || '').trim();
+      if (!q) return true;
+      const tokens = q.split(/\s+/).filter(Boolean);
+      const hayForms = getTranslitForms(haystack);
+      return tokens.every(tok => {
+        const tokForms = getTranslitForms(tok);
+        return tokForms.some(tf => hayForms.some(hf => hf.includes(tf)));
+      });
+    }
+
     // DASHBOARD RENDERING
     function renderDashboard() {
-      const query = (document.getElementById('dash-search')?.value || '').toLowerCase().trim();
+      const query = (document.getElementById('dash-search')?.value || '').trim();
       const statusFilter = document.getElementById('dash-status-filter')?.value || 'all';
       const now = Date.now();
 
@@ -3258,9 +3339,9 @@
         if (statusFilter === 'unpaid' && r.isPaid) return false;
 
         if (query) {
-          const matchClient = (r.clientSnapshot.firstName + ' ' + r.clientSnapshot.lastName + ' ' + r.clientSnapshot.phone + ' ' + (r.clientSnapshot.cardNumber || '') + ' ' + (r.rentalCard || '')).toLowerCase().includes(query);
-          const matchItems = (r.items || []).some(i => (i.code + ' ' + i.name + ' ' + i.size).toLowerCase().includes(query));
-          return matchClient || matchItems;
+          const clientText = `${r.clientSnapshot?.firstName || ''} ${r.clientSnapshot?.lastName || ''} ${r.clientSnapshot?.phone || ''} ${r.clientSnapshot?.cardNumber || ''} ${r.rentalCard || ''}`;
+          const itemsText = (r.items || []).map(i => `${i.code || ''} ${i.name || ''} ${i.size || ''}`).join(' ');
+          return matchesTranslitSearch(`${clientText} ${itemsText}`, query);
         }
         return true;
       });
@@ -3324,7 +3405,7 @@
     }
 
     function renderRentalsTable() {
-      const query = (document.getElementById('rentals-search')?.value || '').toLowerCase().trim();
+      const query = (document.getElementById('rentals-search')?.value || '').trim();
       const payFilter = document.getElementById('rentals-pay-filter')?.value || 'all';
 
       let list = (db.rentals || []).filter(r => {
@@ -3334,10 +3415,9 @@
         if (payFilter === 'unpaid' && r.isPaid) return false;
 
         if (query) {
-          const matchClient = (r.clientSnapshot.firstName + ' ' + r.clientSnapshot.lastName + ' ' + r.clientSnapshot.phone + ' ' + (r.clientSnapshot.cardNumber || '') + ' ' + (r.rentalCard || '')).toLowerCase().includes(query);
-          const matchNumber = ('#' + r.rentalNumber).includes(query);
-          const matchItems = (r.items || []).some(i => (i.code + ' ' + i.name + ' ' + i.size).toLowerCase().includes(query));
-          return matchClient || matchNumber || matchItems;
+          const clientText = `${r.clientSnapshot?.firstName || ''} ${r.clientSnapshot?.lastName || ''} ${r.clientSnapshot?.phone || ''} ${r.clientSnapshot?.cardNumber || ''} ${r.rentalCard || ''}`;
+          const itemsText = (r.items || []).map(i => `${i.code || ''} ${i.name || ''} ${i.size || ''}`).join(' ');
+          return matchesTranslitSearch(`${clientText} #${r.rentalNumber} ${itemsText}`, query);
         }
         return true;
       });
@@ -3399,7 +3479,7 @@
     // EQUIPMENT VIEW (Cards on Phone)
     // ==========================================
     function renderEquipmentTable() {
-      const query = (document.getElementById('equip-search')?.value || '').toLowerCase().trim();
+      const query = (document.getElementById('equip-search')?.value || '').trim();
       const statusFilter = document.getElementById('equip-status-filter')?.value || 'all';
       const sizeFilter = document.getElementById('equip-size-filter')?.value || 'all';
 
@@ -3422,7 +3502,8 @@
         if (sizeFilter !== 'all' && e.size !== sizeFilter) return false;
 
         if (query) {
-          return (e.code + ' ' + e.name + ' ' + e.size + ' ' + (e.notes || '')).toLowerCase().includes(query);
+          const catName = CATEGORIES[e.category]?.name || '';
+          return matchesTranslitSearch(`${e.code || ''} ${e.name || ''} ${e.size || ''} ${e.notes || ''} ${catName}`, query);
         }
         return true;
       });
@@ -3684,17 +3765,17 @@
     }
 
     function renderClientsTable() {
-      const query = (document.getElementById('clients-search')?.value || '').toLowerCase().trim();
+      const query = (document.getElementById('clients-search')?.value || '').trim();
 
       // Reset to page 1 if search query changed
-      if (query !== lastClientsSearchQuery) {
+      if (query.toLowerCase() !== lastClientsSearchQuery) {
         currentClientsPage = 1;
-        lastClientsSearchQuery = query;
+        lastClientsSearchQuery = query.toLowerCase();
       }
 
       let list = (db.clients || []).filter(c => {
         if (query) {
-          return (c.firstName + ' ' + c.lastName + ' ' + c.phone + ' ' + (c.cardNumber || '') + ' ' + (c.notes || '')).toLowerCase().includes(query);
+          return matchesTranslitSearch(`${c.firstName || ''} ${c.lastName || ''} ${c.phone || ''} ${c.cardNumber || ''} ${c.notes || ''}`, query);
         }
         return true;
       });
@@ -4019,7 +4100,7 @@
     }
 
     function searchRentalClients() {
-      const query = document.getElementById('nr-client-search').value.toLowerCase().trim();
+      const query = document.getElementById('nr-client-search').value.trim();
       const dropdown = document.getElementById('nr-client-dropdown');
 
       if (!query) {
@@ -4028,7 +4109,7 @@
       }
 
       const matches = (db.clients || []).filter(c =>
-        (c.firstName + ' ' + c.lastName + ' ' + c.phone + ' ' + (c.cardNumber || '')).toLowerCase().includes(query)
+        matchesTranslitSearch(`${c.firstName || ''} ${c.lastName || ''} ${c.phone || ''} ${c.cardNumber || ''}`, query)
       );
 
       if (matches.length === 0) {
@@ -4104,14 +4185,14 @@
     }
 
     function filterRentalAvailableEquipment() {
-      const query = (document.getElementById('nr-equip-search')?.value || '').toLowerCase().trim();
+      const query = (document.getElementById('nr-equip-search')?.value || '').trim();
       const listContainer = document.getElementById('nr-available-equip-list');
 
       const available = (db.equipment || []).filter(e => {
         if (e.status !== 'available' || !e.enabled) return false;
         if (newRentalState.selectedItems.some(si => si.id === e.id)) return false;
         if (currentRentalCatFilter !== 'all' && e.category !== currentRentalCatFilter) return false;
-        if (query) return (e.code + ' ' + e.name + ' ' + e.size).toLowerCase().includes(query);
+        if (query) return matchesTranslitSearch(`${e.code || ''} ${e.name || ''} ${e.size || ''}`, query);
         return true;
       });
 
@@ -4134,10 +4215,10 @@
     function handleQuickAddEquipment(event) {
       if (event.key === 'Enter') {
         event.preventDefault();
-        const code = event.target.value.trim().toUpperCase();
+        const code = translitToLatin(event.target.value.trim());
         if (!code) return;
 
-        const found = db.equipment.find(e => e.code.toUpperCase() === code && e.status === 'available' && e.enabled);
+        const found = db.equipment.find(e => translitToLatin(e.code || '') === code && e.status === 'available' && e.enabled);
         if (found) {
           addEquipmentToRental(found.id);
           event.target.value = '';
