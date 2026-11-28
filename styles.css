@@ -202,7 +202,7 @@ header.navbar {
   padding-top: calc(var(--space-3) + var(--safe-top));
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   gap: var(--space-4);
   transition: border-color var(--duration-normal) var(--ease-standard);
 }
