@@ -156,11 +156,128 @@ const DB_NAME = 'SkiRentDB';
 const DB_VERSION = 1;
 const STORE_NAME = 'app_data';
 const STORAGE_KEY = 'ski_rent_pro_db_v1';
+const LS_FALLBACK_KEY = `${STORAGE_KEY}_browser_fallback`;
 
-// ── Storage layer: fetch → Node.js server → SQLite on disk ────────────────
-// Replaces IndexedDB. Same async API: idbGet(key), idbSet(key, value), idbDelete(key).
+// ── Storage layer: Node.js/SQLite when available, IndexedDB/localStorage fallback for static hosting ──
+let _storageModePromise = null;
+
+function updateDemoModeBadge(mode) {
+  const badge = document.getElementById('demo-mode-badge');
+  if (badge) {
+    badge.style.display = mode === 'browser' ? 'inline-flex' : 'none';
+  }
+}
+
+async function resolveStorageMode() {
+  if (_storageModePromise) return _storageModePromise;
+
+  _storageModePromise = (async () => {
+    const { protocol, hostname } = window.location || {};
+    let mode = 'browser';
+
+    if (protocol !== 'file:' && !/\.github\.io$/i.test(hostname || '')) {
+      try {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 1500) : null;
+        const res = await fetch('/api/health', {
+          cache: 'no-store',
+          signal: controller ? controller.signal : undefined
+        });
+        if (timer) clearTimeout(timer);
+        const ct = (res.headers && res.headers.get && res.headers.get('content-type')) || '';
+        if (res.ok && ct.includes('application/json')) {
+          mode = 'server';
+        }
+      } catch (_) {
+        // Static host or offline server -> fall back to browser storage
+      }
+    }
+
+    updateDemoModeBadge(mode);
+    return mode;
+  })();
+
+  return _storageModePromise;
+}
+
+function openLocalIdb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB unavailable'));
+      return;
+    }
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const idb = req.result;
+      if (!idb.objectStoreNames.contains(STORE_NAME)) {
+        idb.createObjectStore(STORE_NAME);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
+  });
+}
+
+async function localBrowserGet(key) {
+  try {
+    const idb = await openLocalIdb();
+    return await new Promise((resolve, reject) => {
+      const tx = idb.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get(key);
+      req.onsuccess = () => resolve(req.result ?? null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch (_) {
+    try {
+      const raw = localStorage.getItem(`${LS_FALLBACK_KEY}:${key}`);
+      return raw ? JSON.parse(raw) : null;
+    } catch (__) {
+      return null;
+    }
+  }
+}
+
+async function localBrowserSet(key, value) {
+  try {
+    const idb = await openLocalIdb();
+    await new Promise((resolve, reject) => {
+      const tx = idb.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(value, key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error);
+    });
+    return true;
+  } catch (_) {
+    try {
+      localStorage.setItem(`${LS_FALLBACK_KEY}:${key}`, JSON.stringify(value));
+      return true;
+    } catch (e) {
+      showToast('Грешка при зачувување во прелистувачот: ' + (e.message || e), 'error');
+      return false;
+    }
+  }
+}
+
+async function localBrowserDelete(key) {
+  try {
+    const idb = await openLocalIdb();
+    await new Promise((resolve, reject) => {
+      const tx = idb.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (_) {
+    // Fall through to localStorage cleanup
+  }
+  try { localStorage.removeItem(`${LS_FALLBACK_KEY}:${key}`); } catch (_) { }
+  return true;
+}
 
 async function idbGet(key) {
+  if (await resolveStorageMode() === 'browser') {
+    return localBrowserGet(key);
+  }
   try {
     const res = await fetch(`/api/state/${encodeURIComponent(key)}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -173,6 +290,9 @@ async function idbGet(key) {
 }
 
 async function idbSet(key, value) {
+  if (await resolveStorageMode() === 'browser') {
+    return localBrowserSet(key, value);
+  }
   try {
     const res = await fetch(`/api/state/${encodeURIComponent(key)}`, {
       method: 'PUT',
@@ -189,6 +309,9 @@ async function idbSet(key, value) {
 }
 
 async function idbDelete(key) {
+  if (await resolveStorageMode() === 'browser') {
+    return localBrowserDelete(key);
+  }
   try {
     const res = await fetch(`/api/state/${encodeURIComponent(key)}`, { method: 'DELETE' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -2329,7 +2452,10 @@ async function resetAllData() {
       newRentalState = { clientId: null, selectedQuantities: {} };
 
       await saveToStorage();
-      try { localStorage.removeItem(STORAGE_KEY); } catch (_) { }
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+        localStorage.removeItem(`${LS_FALLBACK_KEY}:${STORAGE_KEY}`);
+      } catch (_) { }
 
       setupCategoryChips();
       setupSettingsPrices();

@@ -253,6 +253,20 @@ header.navbar {
   text-transform: uppercase;
 }
 
+.demo-mode-badge {
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  background-color: var(--warning-bg);
+  color: var(--warning);
+  border: 1px solid rgba(255, 149, 0, 0.35);
+  white-space: nowrap;
+}
+
 /* Desktop Navigation Overrides (>= 840px) */
 @media (min-width: 840px) {
   body {
