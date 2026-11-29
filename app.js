@@ -748,21 +748,21 @@ ${false ? `<div style="font-size: 0.8rem; color: ${isOverdue ? 'var(--danger)' :
 
         <div style="display:flex; gap: 0.35rem; margin-left: auto; flex-wrap: wrap;">
           ${!isCompleted ? `
-            <button class="btn btn-success btn-sm" onclick="openReturnModal('${r.id}')">
-              <span>📥</span> Врати
-            </button>
             <button class="btn btn-secondary btn-sm" onclick="openEditRentalModal('${r.id}')" title="Измени изнајмување">
               ✏️
             </button>
+
+            <button class="btn btn-success btn-sm" onclick="openReturnModal('${r.id}')">
+              <span>📥</span> Врати
+            </button>
+            
           ` : ''}
           ${!r.isPaid ? `
             <button class="btn btn-primary btn-sm" onclick="quickMarkPaid('${r.id}')">
               <span>💳</span> Наплати
             </button>
           ` : ''}
-          <button class="btn btn-secondary btn-sm" onclick="openClientDetailsModal('${r.clientId}')">
-            👤
-          </button>
+          
         </div>
       </div>
     </div>
@@ -1002,7 +1002,7 @@ function renderRentalsTable() {
           <td><span class="badge ${r.isPaid ? 'badge-success' : 'badge-warning'}">${r.isPaid ? 'Платено' : 'Ненаплатено'}</span></td>
           <td>
             <div class="rentals-actions-stack">
-              ${(r.status === 'active' || r.status === 'partially_returned') ? `<button class="btn btn-success btn-sm" onclick="openReturnModal('${r.id}')">Врати</button><button class="btn btn-secondary btn-sm" onclick="openEditRentalModal('${r.id}')">✏️ Измени</button>` : ''}
+              ${(r.status === 'active' || r.status === 'partially_returned') ? `<button class="btn btn-secondary btn-sm" onclick="openEditRentalModal('${r.id}')">✏️ Измени</button><button class="btn btn-success btn-sm" onclick="openReturnModal('${r.id}')">Врати</button>` : ''}
               ${!r.isPaid ? `<button class="btn btn-primary btn-sm" onclick="quickMarkPaid('${r.id}')">Наплати</button>` : ''}
             </div>
           </td>
