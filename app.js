@@ -617,14 +617,13 @@ function formatDuration(ms) {
   const totalMinutes = Math.floor(ms / (1000 * 60));
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
-  const seconds = Math.floor((ms / 1000) % 60);
 
   if (hours >= 24) {
     const days = Math.floor(hours / 24);
     const remHours = hours % 24;
     return `${days}д ${remHours}ч`;
   }
-  return `${hours}ч ${minutes < 10 ? '0' : ''}${minutes}м ${seconds < 10 ? '0' : ''}${seconds}с`;
+  return `${hours}ч ${minutes < 10 ? '0' : ''}${minutes}м`;
 }
 
 function calculateDaysBetween(startDate, endDate) {
@@ -958,7 +957,7 @@ function renderRentalsTable() {
 
   if (list.length === 0) {
     if (mobContainer) mobContainer.innerHTML = `<div style="text-align:center; padding:1.5rem; color:var(--text-muted);">Нема изнајмувања.</div>`;
-    if (deskTbody) deskTbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:2rem; color:var(--text-muted);">Нема изнајмувања.</td></tr>`;
+    if (deskTbody) deskTbody.innerHTML = `<tr><td colspan="8" style="text-align:center; padding:2rem; color:var(--text-muted);">Нема изнајмувања.</td></tr>`;
     return;
   }
 
@@ -979,7 +978,7 @@ function renderRentalsTable() {
         const returnedQty = Math.min(totalQty, Math.max(0, i.returned ? totalQty : (i.returnedQuantity || 0)));
         const remainingQty = Math.max(0, totalQty - returnedQty);
         const renderBadge = (qty, isReturned) => `
-          <span class="badge ${isReturned ? 'rental-table-item-returned' : 'rental-table-item-rented'}" style="margin:2px;">
+          <span class="badge ${isReturned ? 'rental-table-item-returned' : 'rental-table-item-rented'}">
             ${icon} <span class="rental-item-label">${escapeHtml(formatRentalItemLabel(i, qty))}</span>
           </span>
         `;
@@ -993,12 +992,13 @@ function renderRentalsTable() {
         <tr>
           <td>${r.rentalCard ? `<span class="badge badge-primary">🏷️ ${escapeHtml(r.rentalCard)}</span>` : '-'}</td>
           <td><strong style="color:var(--primary); cursor:pointer;" onclick="openClientDetailsModal('${r.clientId}')">${r.clientSnapshot.firstName} ${r.clientSnapshot.lastName}</strong><br><span style="color:var(--text-muted); font-size:0.8rem;">${r.clientSnapshot.phone}</span></td>
-          <td>${itemsBadgeStr}</td>
+          <td class="rentals-col-gear"><div class="rentals-gear-badges">${itemsBadgeStr}</div></td>
+          <td class="rentals-col-notes">${r.notes ? `<span style="font-size:0.82rem; font-weight:700; color:var(--color-red);">${escapeHtml(r.notes)}</span>` : '<span style="color:var(--text-muted);">-</span>'}</td>
           <td>${startStr}</td>
           <td>${durationStr}</td>
           <td><span class="badge ${r.isPaid ? 'badge-success' : 'badge-warning'}">${r.isPaid ? 'Платено' : 'Ненаплатено'}</span></td>
           <td>
-            <div style="display:flex; gap:0.3rem;">
+            <div class="rentals-actions-stack">
               ${(r.status === 'active' || r.status === 'partially_returned') ? `<button class="btn btn-success btn-sm" onclick="openReturnModal('${r.id}')">Врати</button>` : ''}
               ${!r.isPaid ? `<button class="btn btn-primary btn-sm" onclick="quickMarkPaid('${r.id}')">Наплати</button>` : ''}
             </div>

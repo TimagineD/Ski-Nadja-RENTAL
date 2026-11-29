@@ -1192,6 +1192,60 @@ select.form-select {
   tr:hover td {
     background-color: color-mix(in srgb, var(--color-blue) 4%, var(--color-surface));
   }
+
+  #view-rentals th,
+  #view-rentals td {
+    padding: 11px 12px;
+  }
+
+  #view-rentals th:nth-child(1),
+  #view-rentals td:nth-child(1),
+  #view-rentals th:nth-child(5),
+  #view-rentals td:nth-child(5),
+  #view-rentals th:nth-child(6),
+  #view-rentals td:nth-child(6),
+  #view-rentals th:nth-child(7),
+  #view-rentals td:nth-child(7),
+  #view-rentals th:nth-child(8),
+  #view-rentals td:nth-child(8) {
+    width: 1%;
+    white-space: nowrap;
+  }
+
+  #view-rentals td:nth-child(2) {
+    white-space: nowrap;
+  }
+
+  .rentals-col-gear {
+    width: 1%;
+    white-space: nowrap;
+  }
+
+  .rentals-gear-badges {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  .rentals-col-notes {
+    min-width: 140px;
+    max-width: 280px;
+    white-space: normal;
+    word-break: break-word;
+  }
+
+  .rentals-actions-stack {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.35rem;
+  }
+
+  .rentals-actions-stack .btn {
+    width: 100%;
+    justify-content: center;
+  }
 }
 
 /* Modal Dialogs (iOS Bottom Sheet on Mobile, Centered Dialog on Desktop) */
