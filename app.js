@@ -1501,9 +1501,10 @@ function openClientDetailsModal(clientId) {
       return `
         <div style="background-color: var(--bg); border: 1px solid var(--surface-border); border-radius: var(--radius-md); padding: 0.75rem; margin-bottom: 0.75rem;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 0.5rem; padding-bottom: 0.4rem; border-bottom: 1px solid var(--surface-border); flex-wrap:wrap; gap:0.4rem;">
-            <div>
+            <div style="display:flex; align-items:center; flex-wrap:wrap; gap:0.35rem;">
               <strong style="color:var(--primary); font-size:0.92rem;">Изнајмување #${rental.rentalNumber}</strong>
-              <span style="font-size:0.8rem; color:var(--text-muted); margin-left:0.4rem;">(${formatDuration(Date.now() - rental.startTime)})</span>
+              ${rental.rentalCard ? `<span class="badge badge-primary">🏷️ ${escapeHtml(rental.rentalCard)}</span>` : ''}
+              <span style="font-size:0.8rem; color:var(--text-muted);">(${formatDuration(Date.now() - rental.startTime)})</span>
             </div>
             <button class="btn btn-success btn-sm" onclick="closeModal('modal-client-details'); openReturnModal('${rental.id}');">
               Врати опрема
@@ -1535,6 +1536,11 @@ function openClientDetailsModal(clientId) {
               `;
       }).join('')}
           </div>
+          ${rental.notes ? `
+            <div style="margin-top: 0.5rem; padding-top: 0.4rem; border-top: 1px solid var(--surface-border); font-size: 0.82rem; font-weight: 700; color: var(--color-red);">
+              Забелешка: ${escapeHtml(rental.notes)}
+            </div>
+          ` : ''}
         </div>
       `;
     }).join('');
@@ -1548,10 +1554,14 @@ function openClientDetailsModal(clientId) {
     mobHistory.innerHTML = '<p style="color:var(--text-muted); font-size:0.8rem;">Нема претходни изнајмувања.</p>';
   } else {
     mobHistory.innerHTML = historyList.map(r => `
-      <div style="background:var(--bg); padding:0.5rem; border-radius:var(--radius-sm); font-size:0.8rem; display:flex; justify-content:space-between;">
+      <div style="background:var(--bg); padding:0.5rem; border-radius:var(--radius-sm); font-size:0.8rem; display:flex; justify-content:space-between; gap:0.5rem;">
         <div>
-          <strong>${new Date(r.startTime).toLocaleDateString('mk-MK')}</strong>
+          <div style="display:flex; align-items:center; flex-wrap:wrap; gap:0.35rem;">
+            <strong>${new Date(r.startTime).toLocaleDateString('mk-MK')}</strong>
+            ${r.rentalCard ? `<span class="badge badge-primary">🏷️ ${escapeHtml(r.rentalCard)}</span>` : ''}
+          </div>
           <div style="color:var(--text-muted);">${(r.items || []).map(i => formatRentalItemLabel(i)).join(', ')}</div>
+          ${r.notes ? `<div style="margin-top:0.2rem; font-size:0.78rem; font-weight:700; color:var(--color-red);">Забелешка: ${escapeHtml(r.notes)}</div>` : ''}
         </div>
         <div style="text-align:right;">
           <strong>${r.totalAmount.toFixed(1)}${getCurrencySymbol()}</strong>
@@ -1850,8 +1860,16 @@ function openReturnModal(rentalId) {
   if (!rental) return;
 
   document.getElementById('ret-rental-id').value = rental.id;
-  document.getElementById('ret-client-name').textContent = `${rental.clientSnapshot.firstName} ${rental.clientSnapshot.lastName} (#${rental.rentalNumber})`;
-  document.getElementById('ret-rental-info').textContent = `Време: ${formatDuration(Date.now() - rental.startTime)}`;
+  document.getElementById('ret-client-name').innerHTML = `
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:0.5rem; flex-wrap:wrap;">
+      <span>${escapeHtml(rental.clientSnapshot.firstName)} ${escapeHtml(rental.clientSnapshot.lastName)} (#${rental.rentalNumber})</span>
+      ${rental.rentalCard ? `<span class="badge badge-primary">🏷️ ${escapeHtml(rental.rentalCard)}</span>` : ''}
+    </div>
+  `;
+  document.getElementById('ret-rental-info').innerHTML = `
+    <div>Време: ${formatDuration(Date.now() - rental.startTime)}</div>
+    ${rental.notes ? `<div style="margin-top:0.35rem; font-size:0.84rem; font-weight:700; color:var(--color-red);">Забелешка: ${escapeHtml(rental.notes)}</div>` : ''}
+  `;
 
   const itemsContainer = document.getElementById('ret-items-list');
   itemsContainer.innerHTML = (rental.items || []).map((item, idx) => {
@@ -2035,8 +2053,11 @@ function renderPaymentsTable() {
       <div class="data-card">
         <div class="data-card-header">
           <div>
-            <strong>${r.clientSnapshot.firstName} ${r.clientSnapshot.lastName}</strong>
-            <div style="font-size:0.8rem; color:var(--text-muted);">📞 ${r.clientSnapshot.phone}</div>
+            <div style="display:flex; align-items:center; flex-wrap:wrap; gap:0.35rem;">
+              <strong>${escapeHtml(r.clientSnapshot.firstName)} ${escapeHtml(r.clientSnapshot.lastName)}</strong>
+              ${r.rentalCard ? `<span class="badge badge-primary">🏷️ ${escapeHtml(r.rentalCard)}</span>` : ''}
+            </div>
+            <div style="font-size:0.8rem; color:var(--text-muted);">📞 ${escapeHtml(r.clientSnapshot.phone)}</div>
           </div>
           <span class="badge ${r.isPaid ? 'badge-success' : 'badge-warning'}">${r.isPaid ? 'Платено' : 'Долг'}</span>
         </div>
@@ -2045,6 +2066,12 @@ function renderPaymentsTable() {
           <span style="color:var(--text-muted);">Износ:</span>
           <span style="font-size:1.15rem; font-weight:800;">${r.totalAmount.toFixed(1)}${getCurrencySymbol()}</span>
         </div>
+
+        ${r.notes ? `
+          <div style="font-size:0.8rem; font-weight:700; color:var(--color-red); margin-top:0.25rem;">
+            Забелешка: ${escapeHtml(r.notes)}
+          </div>
+        ` : ''}
 
         <div class="data-card-actions">
           ${!r.isPaid ? `<button class="btn btn-primary btn-sm" onclick="quickMarkPaid('${r.id}')">Наплати</button>` : `<span style="font-size:0.8rem; color:var(--success);">✓ Завршено</span>`}
@@ -2056,9 +2083,15 @@ function renderPaymentsTable() {
   if (deskTbody) {
     deskTbody.innerHTML = list.map(r => `
       <tr>
-        <td><strong>#${r.rentalNumber}</strong></td>
-        <td><strong>${r.clientSnapshot.firstName} ${r.clientSnapshot.lastName}</strong></td>
-        <td>${r.clientSnapshot.phone}</td>
+        <td>
+          <strong>#${r.rentalNumber}</strong>
+          ${r.rentalCard ? `<div style="margin-top:2px;"><span class="badge badge-primary">🏷️ ${escapeHtml(r.rentalCard)}</span></div>` : ''}
+        </td>
+        <td>
+          <strong>${escapeHtml(r.clientSnapshot.firstName)} ${escapeHtml(r.clientSnapshot.lastName)}</strong>
+          ${r.notes ? `<div style="font-size:0.78rem; font-weight:700; color:var(--color-red); margin-top:2px;">Забелешка: ${escapeHtml(r.notes)}</div>` : ''}
+        </td>
+        <td>${escapeHtml(r.clientSnapshot.phone)}</td>
         <td>${new Date(r.startTime).toLocaleDateString('mk-MK')}</td>
         <td><strong>${r.totalAmount.toFixed(1)}${getCurrencySymbol()}</strong></td>
         <td><span class="badge ${r.isPaid ? 'badge-success' : 'badge-warning'}">${r.isPaid ? 'Платено' : 'Ненаплатено'}</span></td>
