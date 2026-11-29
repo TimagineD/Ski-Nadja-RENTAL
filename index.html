@@ -538,13 +538,13 @@
   <div class="modal-backdrop" id="modal-new-rental">
     <div class="modal-box">
       <div class="modal-header">
-        <h3 class="modal-title"><span>➕</span> Ново изнајмување</h3>
+        <h3 class="modal-title" id="nr-modal-title"><span>➕</span> Ново изнајмување</h3>
         <button class="btn-icon" onclick="closeModal('modal-new-rental')">✕</button>
       </div>
       <div class="modal-body">
         <div class="form-group">
           <label style="font-size: 1.05rem; font-weight: 700; color: var(--text);">1. Клиент</label>
-          <div style="display:flex; gap: 0.4rem;">
+          <div id="nr-client-picker-row" style="display:flex; gap: 0.4rem;">
             <div class="search-input-wrap" style="flex:1; min-width:auto;">
               <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
@@ -566,7 +566,8 @@
               <strong id="nr-sel-name" style="font-size: 1.05rem; color: var(--primary);"></strong>
               <div id="nr-sel-details" style="font-size: 0.8rem; color: var(--text-muted);"></div>
             </div>
-            <button class="btn btn-secondary btn-sm" onclick="clearSelectedRentalClient()">Промени</button>
+            <button id="nr-change-client-btn" class="btn btn-secondary btn-sm"
+              onclick="clearSelectedRentalClient()">Промени</button>
           </div>
 
           <div id="nr-inline-client-form"
@@ -599,6 +600,12 @@
             <label>Картичка</label>
             <input type="text" class="form-input" id="nr-rental-card" placeholder="Внеси Картичка...">
           </div>
+
+          <div class="form-group" style="margin-top: 0.4rem;">
+            <label>Забелешка</label>
+            <input type="text" class="form-input" id="nr-notes" placeholder="Опционална забелешка...">
+          </div>
+
         </div>
 
         <div class="modal-divider"></div>
@@ -662,10 +669,7 @@
             </select>
           </div>
 
-          <div class="form-group" style="margin-top: 0.4rem;">
-            <label>Забелешка</label>
-            <input type="text" class="form-input" id="nr-notes" placeholder="Опционална забелешка...">
-          </div>
+
         </div>
       </div>
       <div class="modal-footer">
