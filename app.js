@@ -156,11 +156,128 @@ const DB_NAME = 'SkiRentDB';
 const DB_VERSION = 1;
 const STORE_NAME = 'app_data';
 const STORAGE_KEY = 'ski_rent_pro_db_v1';
+const LS_FALLBACK_KEY = `${STORAGE_KEY}_browser_fallback`;
 
-// ── Storage layer: fetch → Node.js server → SQLite on disk ────────────────
-// Replaces IndexedDB. Same async API: idbGet(key), idbSet(key, value), idbDelete(key).
+// ── Storage layer: Node.js/SQLite when available, IndexedDB/localStorage fallback for static hosting ──
+let _storageModePromise = null;
+
+function updateDemoModeBadge(mode) {
+  const badge = document.getElementById('demo-mode-badge');
+  if (badge) {
+    badge.style.display = mode === 'browser' ? 'inline-flex' : 'none';
+  }
+}
+
+async function resolveStorageMode() {
+  if (_storageModePromise) return _storageModePromise;
+
+  _storageModePromise = (async () => {
+    const { protocol, hostname } = window.location || {};
+    let mode = 'browser';
+
+    if (protocol !== 'file:' && !/\.github\.io$/i.test(hostname || '')) {
+      try {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 1500) : null;
+        const res = await fetch('/api/health', {
+          cache: 'no-store',
+          signal: controller ? controller.signal : undefined
+        });
+        if (timer) clearTimeout(timer);
+        const ct = (res.headers && res.headers.get && res.headers.get('content-type')) || '';
+        if (res.ok && ct.includes('application/json')) {
+          mode = 'server';
+        }
+      } catch (_) {
+        // Static host or offline server -> fall back to browser storage
+      }
+    }
+
+    updateDemoModeBadge(mode);
+    return mode;
+  })();
+
+  return _storageModePromise;
+}
+
+function openLocalIdb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB unavailable'));
+      return;
+    }
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const idb = req.result;
+      if (!idb.objectStoreNames.contains(STORE_NAME)) {
+        idb.createObjectStore(STORE_NAME);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
+  });
+}
+
+async function localBrowserGet(key) {
+  try {
+    const idb = await openLocalIdb();
+    return await new Promise((resolve, reject) => {
+      const tx = idb.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get(key);
+      req.onsuccess = () => resolve(req.result ?? null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch (_) {
+    try {
+      const raw = localStorage.getItem(`${LS_FALLBACK_KEY}:${key}`);
+      return raw ? JSON.parse(raw) : null;
+    } catch (__) {
+      return null;
+    }
+  }
+}
+
+async function localBrowserSet(key, value) {
+  try {
+    const idb = await openLocalIdb();
+    await new Promise((resolve, reject) => {
+      const tx = idb.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(value, key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error);
+    });
+    return true;
+  } catch (_) {
+    try {
+      localStorage.setItem(`${LS_FALLBACK_KEY}:${key}`, JSON.stringify(value));
+      return true;
+    } catch (e) {
+      showToast('Грешка при зачувување во прелистувачот: ' + (e.message || e), 'error');
+      return false;
+    }
+  }
+}
+
+async function localBrowserDelete(key) {
+  try {
+    const idb = await openLocalIdb();
+    await new Promise((resolve, reject) => {
+      const tx = idb.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (_) {
+    // Fall through to localStorage cleanup
+  }
+  try { localStorage.removeItem(`${LS_FALLBACK_KEY}:${key}`); } catch (_) { }
+  return true;
+}
 
 async function idbGet(key) {
+  if (await resolveStorageMode() === 'browser') {
+    return localBrowserGet(key);
+  }
   try {
     const res = await fetch(`/api/state/${encodeURIComponent(key)}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -173,6 +290,9 @@ async function idbGet(key) {
 }
 
 async function idbSet(key, value) {
+  if (await resolveStorageMode() === 'browser') {
+    return localBrowserSet(key, value);
+  }
   try {
     const res = await fetch(`/api/state/${encodeURIComponent(key)}`, {
       method: 'PUT',
@@ -189,6 +309,9 @@ async function idbSet(key, value) {
 }
 
 async function idbDelete(key) {
+  if (await resolveStorageMode() === 'browser') {
+    return localBrowserDelete(key);
+  }
   try {
     const res = await fetch(`/api/state/${encodeURIComponent(key)}`, { method: 'DELETE' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -494,14 +617,13 @@ function formatDuration(ms) {
   const totalMinutes = Math.floor(ms / (1000 * 60));
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
-  const seconds = Math.floor((ms / 1000) % 60);
 
   if (hours >= 24) {
     const days = Math.floor(hours / 24);
     const remHours = hours % 24;
     return `${days}д ${remHours}ч`;
   }
-  return `${hours}ч ${minutes < 10 ? '0' : ''}${minutes}м ${seconds < 10 ? '0' : ''}${seconds}с`;
+  return `${hours}ч ${minutes < 10 ? '0' : ''}${minutes}м`;
 }
 
 function calculateDaysBetween(startDate, endDate) {
@@ -626,18 +748,21 @@ ${false ? `<div style="font-size: 0.8rem; color: ${isOverdue ? 'var(--danger)' :
 
         <div style="display:flex; gap: 0.35rem; margin-left: auto; flex-wrap: wrap;">
           ${!isCompleted ? `
+            <button class="btn btn-secondary btn-sm" onclick="openEditRentalModal('${r.id}')" title="Измени изнајмување">
+              ✏️
+            </button>
+
             <button class="btn btn-success btn-sm" onclick="openReturnModal('${r.id}')">
               <span>📥</span> Врати
             </button>
+            
           ` : ''}
           ${!r.isPaid ? `
             <button class="btn btn-primary btn-sm" onclick="quickMarkPaid('${r.id}')">
               <span>💳</span> Наплати
             </button>
           ` : ''}
-          <button class="btn btn-secondary btn-sm" onclick="openClientDetailsModal('${r.clientId}')">
-            👤
-          </button>
+          
         </div>
       </div>
     </div>
@@ -835,7 +960,7 @@ function renderRentalsTable() {
 
   if (list.length === 0) {
     if (mobContainer) mobContainer.innerHTML = `<div style="text-align:center; padding:1.5rem; color:var(--text-muted);">Нема изнајмувања.</div>`;
-    if (deskTbody) deskTbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:2rem; color:var(--text-muted);">Нема изнајмувања.</td></tr>`;
+    if (deskTbody) deskTbody.innerHTML = `<tr><td colspan="8" style="text-align:center; padding:2rem; color:var(--text-muted);">Нема изнајмувања.</td></tr>`;
     return;
   }
 
@@ -856,7 +981,7 @@ function renderRentalsTable() {
         const returnedQty = Math.min(totalQty, Math.max(0, i.returned ? totalQty : (i.returnedQuantity || 0)));
         const remainingQty = Math.max(0, totalQty - returnedQty);
         const renderBadge = (qty, isReturned) => `
-          <span class="badge ${isReturned ? 'rental-table-item-returned' : 'rental-table-item-rented'}" style="margin:2px;">
+          <span class="badge ${isReturned ? 'rental-table-item-returned' : 'rental-table-item-rented'}">
             ${icon} <span class="rental-item-label">${escapeHtml(formatRentalItemLabel(i, qty))}</span>
           </span>
         `;
@@ -870,13 +995,14 @@ function renderRentalsTable() {
         <tr>
           <td>${r.rentalCard ? `<span class="badge badge-primary">🏷️ ${escapeHtml(r.rentalCard)}</span>` : '-'}</td>
           <td><strong style="color:var(--primary); cursor:pointer;" onclick="openClientDetailsModal('${r.clientId}')">${r.clientSnapshot.firstName} ${r.clientSnapshot.lastName}</strong><br><span style="color:var(--text-muted); font-size:0.8rem;">${r.clientSnapshot.phone}</span></td>
-          <td>${itemsBadgeStr}</td>
+          <td class="rentals-col-gear"><div class="rentals-gear-badges">${itemsBadgeStr}</div></td>
+          <td class="rentals-col-notes">${r.notes ? `<span style="font-size:0.82rem; font-weight:700; color:var(--color-red);">${escapeHtml(r.notes)}</span>` : '<span style="color:var(--text-muted);">-</span>'}</td>
           <td>${startStr}</td>
           <td>${durationStr}</td>
           <td><span class="badge ${r.isPaid ? 'badge-success' : 'badge-warning'}">${r.isPaid ? 'Платено' : 'Ненаплатено'}</span></td>
           <td>
-            <div style="display:flex; gap:0.3rem;">
-              ${(r.status === 'active' || r.status === 'partially_returned') ? `<button class="btn btn-success btn-sm" onclick="openReturnModal('${r.id}')">Врати</button>` : ''}
+            <div class="rentals-actions-stack">
+              ${(r.status === 'active' || r.status === 'partially_returned') ? `<button class="btn btn-secondary btn-sm" onclick="openEditRentalModal('${r.id}')">✏️ Измени</button><button class="btn btn-success btn-sm" onclick="openReturnModal('${r.id}')">Врати</button>` : ''}
               ${!r.isPaid ? `<button class="btn btn-primary btn-sm" onclick="quickMarkPaid('${r.id}')">Наплати</button>` : ''}
             </div>
           </td>
@@ -1378,13 +1504,19 @@ function openClientDetailsModal(clientId) {
       return `
         <div style="background-color: var(--bg); border: 1px solid var(--surface-border); border-radius: var(--radius-md); padding: 0.75rem; margin-bottom: 0.75rem;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 0.5rem; padding-bottom: 0.4rem; border-bottom: 1px solid var(--surface-border); flex-wrap:wrap; gap:0.4rem;">
-            <div>
+            <div style="display:flex; align-items:center; flex-wrap:wrap; gap:0.35rem;">
               <strong style="color:var(--primary); font-size:0.92rem;">Изнајмување #${rental.rentalNumber}</strong>
-              <span style="font-size:0.8rem; color:var(--text-muted); margin-left:0.4rem;">(${formatDuration(Date.now() - rental.startTime)})</span>
+              ${rental.rentalCard ? `<span class="badge badge-primary">🏷️ ${escapeHtml(rental.rentalCard)}</span>` : ''}
+              <span style="font-size:0.8rem; color:var(--text-muted);">(${formatDuration(Date.now() - rental.startTime)})</span>
             </div>
-            <button class="btn btn-success btn-sm" onclick="closeModal('modal-client-details'); openReturnModal('${rental.id}');">
-              Врати опрема
-            </button>
+            <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">
+              <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-client-details'); openEditRentalModal('${rental.id}');" title="Измени изнајмување">
+                ✏️
+              </button>
+              <button class="btn btn-success btn-sm" onclick="closeModal('modal-client-details'); openReturnModal('${rental.id}');">
+                Врати опрема
+              </button>
+            </div>
           </div>
           <div style="display: flex; flex-direction: column; gap: 0.4rem;">
             ${items.map((item, idx) => {
@@ -1412,6 +1544,11 @@ function openClientDetailsModal(clientId) {
               `;
       }).join('')}
           </div>
+          ${rental.notes ? `
+            <div style="margin-top: 0.5rem; padding-top: 0.4rem; border-top: 1px solid var(--surface-border); font-size: 0.82rem; font-weight: 700; color: var(--color-red);">
+              Забелешка: ${escapeHtml(rental.notes)}
+            </div>
+          ` : ''}
         </div>
       `;
     }).join('');
@@ -1425,10 +1562,14 @@ function openClientDetailsModal(clientId) {
     mobHistory.innerHTML = '<p style="color:var(--text-muted); font-size:0.8rem;">Нема претходни изнајмувања.</p>';
   } else {
     mobHistory.innerHTML = historyList.map(r => `
-      <div style="background:var(--bg); padding:0.5rem; border-radius:var(--radius-sm); font-size:0.8rem; display:flex; justify-content:space-between;">
+      <div style="background:var(--bg); padding:0.5rem; border-radius:var(--radius-sm); font-size:0.8rem; display:flex; justify-content:space-between; gap:0.5rem;">
         <div>
-          <strong>${new Date(r.startTime).toLocaleDateString('mk-MK')}</strong>
+          <div style="display:flex; align-items:center; flex-wrap:wrap; gap:0.35rem;">
+            <strong>${new Date(r.startTime).toLocaleDateString('mk-MK')}</strong>
+            ${r.rentalCard ? `<span class="badge badge-primary">🏷️ ${escapeHtml(r.rentalCard)}</span>` : ''}
+          </div>
           <div style="color:var(--text-muted);">${(r.items || []).map(i => formatRentalItemLabel(i)).join(', ')}</div>
+          ${r.notes ? `<div style="margin-top:0.2rem; font-size:0.78rem; font-weight:700; color:var(--color-red);">Забелешка: ${escapeHtml(r.notes)}</div>` : ''}
         </div>
         <div style="text-align:right;">
           <strong>${r.totalAmount.toFixed(1)}${getCurrencySymbol()}</strong>
@@ -1445,7 +1586,20 @@ function openClientDetailsModal(clientId) {
 // NEW RENTAL MODAL FLOW
 // ==========================================
 function openNewRentalModal() {
-  newRentalState = { clientId: null, selectedQuantities: {} };
+  newRentalState = {
+    editingRentalId: null,
+    clientId: null,
+    selectedQuantities: {},
+    lockedCategories: null,
+    minQuantities: {}
+  };
+
+  const titleEl = document.getElementById('nr-modal-title');
+  if (titleEl) titleEl.innerHTML = '<span>➕</span> Ново изнајмување';
+  const pickerRow = document.getElementById('nr-client-picker-row');
+  if (pickerRow) pickerRow.style.display = 'flex';
+  const changeClientBtn = document.getElementById('nr-change-client-btn');
+  if (changeClientBtn) changeClientBtn.style.display = '';
 
   document.getElementById('nr-client-search').value = '';
   document.getElementById('nr-client-dropdown').style.display = 'none';
@@ -1473,25 +1627,96 @@ function openNewRentalModal() {
   openModal('modal-new-rental');
 }
 
+function openEditRentalModal(rentalId) {
+  const rental = db.rentals.find(r => r.id === rentalId);
+  if (!rental || (rental.status !== 'active' && rental.status !== 'partially_returned')) return;
+
+  const selectedQuantities = {};
+  const lockedCategories = [];
+  const minQuantities = {};
+
+  (rental.items || []).forEach(item => {
+    const catKey = item.category;
+    if (!catKey || !CATEGORIES[catKey]) return;
+    if (!lockedCategories.includes(catKey)) lockedCategories.push(catKey);
+    const totalQty = item.quantity || 1;
+    const returnedQty = item.returned ? totalQty : (item.returnedQuantity || 0);
+    selectedQuantities[catKey] = (selectedQuantities[catKey] || 0) + totalQty;
+    minQuantities[catKey] = (minQuantities[catKey] || 0) + returnedQty;
+  });
+
+  newRentalState = {
+    editingRentalId: rental.id,
+    clientId: rental.clientId,
+    selectedQuantities,
+    lockedCategories,
+    minQuantities
+  };
+
+  const titleEl = document.getElementById('nr-modal-title');
+  if (titleEl) titleEl.innerHTML = `<span>✏️</span> Измени изнајмување #${rental.rentalNumber || ''}`;
+
+  const pickerRow = document.getElementById('nr-client-picker-row');
+  if (pickerRow) pickerRow.style.display = 'none';
+  const changeClientBtn = document.getElementById('nr-change-client-btn');
+  if (changeClientBtn) changeClientBtn.style.display = 'none';
+
+  document.getElementById('nr-client-search').value = '';
+  document.getElementById('nr-client-dropdown').style.display = 'none';
+  document.getElementById('nr-inline-client-form').style.display = 'none';
+
+  const client = db.clients.find(c => c.id === rental.clientId) || rental.clientSnapshot || {};
+  document.getElementById('nr-sel-name').textContent = `${client.firstName || ''} ${client.lastName || ''}`.trim();
+  document.getElementById('nr-sel-details').textContent = `📞 ${client.phone || ''} ${client.cardNumber ? '| 💳 ' + client.cardNumber : ''}`;
+  document.getElementById('nr-selected-client-box').style.display = 'flex';
+
+  document.getElementById('nr-rental-card').value = rental.rentalCard || '';
+  document.getElementById('nr-start-time').value = toDatetimeLocal(rental.startTime || Date.now());
+  document.getElementById('nr-expected-time').value = toDatetimeLocal(rental.expectedReturnTime || Date.now());
+
+  renderRentalGearRows();
+
+  document.getElementById('nr-total-amount').value = Number(rental.totalAmount || 0).toFixed(1);
+  document.getElementById('nr-pay-status').value = rental.isPaid ? 'paid' : 'unpaid';
+  document.getElementById('nr-pay-method-group').style.display = rental.isPaid ? 'block' : 'none';
+  document.getElementById('nr-pay-method').value = rental.paymentMethod || 'cash';
+  document.getElementById('nr-notes').value = rental.notes || '';
+  document.getElementById('nr-currency-label').textContent = getCurrencySymbol();
+
+  openModal('modal-new-rental');
+}
+
 function renderRentalGearRows() {
   const container = document.getElementById('nr-gear-rows');
   if (!container) return;
 
-  container.innerHTML = Object.entries(CATEGORIES).map(([catKey, cat]) => {
+  const isEdit = Boolean(newRentalState.editingRentalId);
+  const allowedKeys = Array.isArray(newRentalState.lockedCategories)
+    ? newRentalState.lockedCategories
+    : null;
+
+  const entries = Object.entries(CATEGORIES).filter(([catKey]) => !allowedKeys || allowedKeys.includes(catKey));
+
+  container.innerHTML = entries.map(([catKey, cat]) => {
     const qty = newRentalState.selectedQuantities[catKey] || 0;
+    const minQty = isEdit ? (newRentalState.minQuantities?.[catKey] || 0) : 0;
     const price = getCategoryPrice(catKey);
+    const returnedHint = isEdit && minQty > 0
+      ? ` <span style="color:var(--success); font-weight:600;">(Вратено: ${minQty})</span>`
+      : (isEdit && qty === 0 ? ` <span style="color:var(--success); font-weight:600;">(Ќе се означи вратено)</span>` : '');
+
     return `
       <div class="nr-gear-row ${qty > 0 ? 'active' : ''}" id="nr-gear-row-${catKey}">
         <div style="display:flex; align-items:center; gap:8px; min-width:0;">
           <span class="chip-emoji">${cat.icon}</span>
           <div style="min-width:0;">
             <div style="font-weight:700; font-size:0.95rem; text-transform:uppercase;">${escapeHtml(cat.name)}</div>
-            <div style="font-size:0.78rem; color:var(--color-text-secondary);">${price.toFixed(0)}${getCurrencySymbol()} / ден</div>
+            <div id="nr-gear-sub-${catKey}" style="font-size:0.78rem; color:var(--color-text-secondary);">${price.toFixed(0)}${getCurrencySymbol()} / ден${returnedHint}</div>
           </div>
         </div>
         <div style="display:flex; align-items:center; gap:0.5rem; flex-shrink:0;">
           <button type="button" class="btn btn-secondary" style="min-width:44px; min-height:44px; font-size:1.35rem; font-weight:700; padding:0;" onclick="changeRentalCategoryQty('${catKey}', -1)">−</button>
-          <input type="number" id="nr-qty-${catKey}" min="0" value="${qty}" inputmode="numeric" onchange="setRentalCategoryQty('${catKey}', this.value)" style="width:64px; text-align:center; font-size:1.2rem; font-weight:800; padding:0.35rem;">
+          <input type="number" id="nr-qty-${catKey}" min="${minQty}" value="${qty}" inputmode="numeric" onchange="setRentalCategoryQty('${catKey}', this.value)" style="width:64px; text-align:center; font-size:1.2rem; font-weight:800; padding:0.35rem;">
           <button type="button" class="btn btn-primary" style="min-width:44px; min-height:44px; font-size:1.35rem; font-weight:700; padding:0;" onclick="changeRentalCategoryQty('${catKey}', 1)">+</button>
         </div>
       </div>
@@ -1505,16 +1730,36 @@ function changeRentalCategoryQty(catKey, delta) {
 }
 
 function setRentalCategoryQty(catKey, rawVal) {
-  const qty = Math.max(0, parseInt(rawVal, 10) || 0);
-  if (qty === 0) {
+  const isEdit = Boolean(newRentalState.editingRentalId);
+  const minQty = isEdit ? (newRentalState.minQuantities?.[catKey] || 0) : 0;
+  let parsed = Math.max(0, parseInt(rawVal, 10) || 0);
+  if (isEdit && minQty > 0 && parsed > 0 && parsed < minQty) {
+    parsed = minQty;
+    showToast(`Веќе има ${minQty} вратени парчиња од оваа опрема.`, 'error');
+  } else if (isEdit && minQty > 0 && parsed === 0) {
+    parsed = minQty;
+  }
+
+  if (parsed === 0 && !isEdit) {
     delete newRentalState.selectedQuantities[catKey];
   } else {
-    newRentalState.selectedQuantities[catKey] = qty;
+    newRentalState.selectedQuantities[catKey] = parsed;
   }
+
   const input = document.getElementById(`nr-qty-${catKey}`);
-  if (input) input.value = qty;
+  if (input) input.value = parsed;
   const row = document.getElementById(`nr-gear-row-${catKey}`);
-  if (row) row.classList.toggle('active', qty > 0);
+  if (row) row.classList.toggle('active', parsed > 0);
+  if (isEdit) {
+    const subEl = document.getElementById(`nr-gear-sub-${catKey}`);
+    if (subEl) {
+      const price = getCategoryPrice(catKey);
+      const hint = minQty > 0
+        ? ` <span style="color:var(--success); font-weight:600;">(Вратено: ${minQty})</span>`
+        : (parsed === 0 ? ` <span style="color:var(--success); font-weight:600;">(Ќе се означи вратено)</span>` : '');
+      subEl.innerHTML = `${price.toFixed(0)}${getCurrencySymbol()} / ден${hint}`;
+    }
+  }
   calculateRentalPrice();
 }
 
@@ -1628,6 +1873,8 @@ function setRentalExpectedPreset(preset) {
 }
 
 function calculateRentalPrice() {
+  if (newRentalState.editingRentalId) return;
+
   const startVal = document.getElementById('nr-start-time').value;
   const expVal = document.getElementById('nr-expected-time').value;
 
@@ -1649,7 +1896,120 @@ function togglePaymentMethodSelect() {
   document.getElementById('nr-pay-method-group').style.display = status === 'paid' ? 'block' : 'none';
 }
 
+function saveEditedRental() {
+  const rental = db.rentals.find(r => r.id === newRentalState.editingRentalId);
+  if (!rental) return;
+
+  const startTime = new Date(document.getElementById('nr-start-time').value).getTime();
+  const expectedTime = new Date(document.getElementById('nr-expected-time').value).getTime();
+  const parsedAmount = parseFloat(document.getElementById('nr-total-amount').value);
+  const totalAmount = !isNaN(parsedAmount) ? Math.max(0, parsedAmount) : (rental.totalAmount || 0);
+  const isPaid = document.getElementById('nr-pay-status').value === 'paid';
+  const paymentMethod = isPaid ? document.getElementById('nr-pay-method').value : null;
+  const rentalCard = document.getElementById('nr-rental-card').value.trim();
+  const notes = document.getElementById('nr-notes').value.trim();
+  const now = Date.now();
+
+  const byCat = {};
+  (rental.items || []).forEach(item => {
+    if (!item.category) return;
+    if (!byCat[item.category]) byCat[item.category] = [];
+    byCat[item.category].push(item);
+  });
+
+  for (const [catKey, itemsForCat] of Object.entries(byCat)) {
+    const newQty = Math.max(0, parseInt(newRentalState.selectedQuantities?.[catKey], 10) || 0);
+    const oldQty = itemsForCat.reduce((sum, i) => sum + (i.quantity || 1), 0);
+    const alreadyReturned = itemsForCat.reduce((sum, i) => sum + (i.returned ? (i.quantity || 1) : (i.returnedQuantity || 0)), 0);
+    const eq = db.equipment.find(e => e.category === catKey);
+
+    if (newQty === 0) {
+      const remainingToReturn = Math.max(0, oldQty - alreadyReturned);
+      itemsForCat.forEach(i => {
+        const q = i.quantity || 1;
+        i.returnedQuantity = q;
+        i.returned = true;
+        i.returnedAt = i.returnedAt || now;
+      });
+      if (eq) {
+        eq.rentedQty = Math.max(0, (eq.rentedQty || 0) - remainingToReturn);
+        if (eq.rentedQty === 0) eq.status = 'available';
+      }
+      continue;
+    }
+
+    const safeNewQty = Math.max(alreadyReturned, newQty);
+    const delta = safeNewQty - oldQty;
+
+    if (itemsForCat.length === 1) {
+      const item = itemsForCat[0];
+      item.quantity = safeNewQty;
+      if (alreadyReturned >= safeNewQty) {
+        item.returnedQuantity = safeNewQty;
+        item.returned = true;
+        item.returnedAt = item.returnedAt || now;
+      } else {
+        item.returned = false;
+        item.returnedAt = null;
+      }
+    } else {
+      // Multi-row legacy fallback: adjust the primary item by delta
+      const targetItem = itemsForCat.find(i => !i.returned) || itemsForCat[0];
+      const baseQty = targetItem.quantity || 1;
+      const baseReturned = targetItem.returned ? baseQty : (targetItem.returnedQuantity || 0);
+      const updatedTargetQty = Math.max(baseReturned, baseQty + delta);
+      targetItem.quantity = updatedTargetQty;
+      if (baseReturned >= updatedTargetQty) {
+        targetItem.returnedQuantity = updatedTargetQty;
+        targetItem.returned = true;
+        targetItem.returnedAt = targetItem.returnedAt || now;
+      } else {
+        targetItem.returned = false;
+        targetItem.returnedAt = null;
+      }
+    }
+
+    if (eq) {
+      eq.rentedQty = Math.max(0, (eq.rentedQty || 0) + delta);
+      eq.timesRentedCount = Math.max(0, (eq.timesRentedCount || 0) + delta);
+      if (eq.rentedQty === 0) eq.status = 'available';
+    }
+  }
+
+  const allReturned = (rental.items || []).length > 0 && rental.items.every(i => i.returned);
+  const anyReturned = (rental.items || []).some(i => i.returned || (i.returnedQuantity || 0) > 0);
+  rental.status = allReturned ? 'completed' : (anyReturned ? 'partially_returned' : 'active');
+  rental.actualReturnTime = allReturned ? (rental.actualReturnTime || now) : null;
+
+  rental.rentalCard = rentalCard;
+  if (!isNaN(startTime)) rental.startTime = startTime;
+  if (!isNaN(expectedTime)) rental.expectedReturnTime = expectedTime;
+  rental.totalAmount = totalAmount;
+  rental.isPaid = isPaid;
+  rental.paidAt = isPaid ? (rental.paidAt || now) : null;
+  rental.paymentMethod = paymentMethod;
+  rental.notes = notes;
+
+  saveToStorage();
+  closeModal('modal-new-rental');
+  renderDashboard();
+  renderRentalsTable();
+  renderEquipmentTable();
+  if (typeof renderClientsTable === 'function') renderClientsTable();
+  if (typeof renderPaymentsTable === 'function') renderPaymentsTable();
+  showToast(
+    allReturned
+      ? `Изнајмувањето #${rental.rentalNumber} е ажурирано и означено како вратено!`
+      : `Изнајмувањето #${rental.rentalNumber} е успешно ажурирано!`,
+    'success'
+  );
+}
+
 function confirmSaveNewRental() {
+  if (newRentalState.editingRentalId) {
+    saveEditedRental();
+    return;
+  }
   if (!newRentalState.clientId) {
     showToast('Изберете клиент за изнајмувањето!', 'error');
     return;
@@ -1727,8 +2087,16 @@ function openReturnModal(rentalId) {
   if (!rental) return;
 
   document.getElementById('ret-rental-id').value = rental.id;
-  document.getElementById('ret-client-name').textContent = `${rental.clientSnapshot.firstName} ${rental.clientSnapshot.lastName} (#${rental.rentalNumber})`;
-  document.getElementById('ret-rental-info').textContent = `Време: ${formatDuration(Date.now() - rental.startTime)}`;
+  document.getElementById('ret-client-name').innerHTML = `
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:0.5rem; flex-wrap:wrap;">
+      <span>${escapeHtml(rental.clientSnapshot.firstName)} ${escapeHtml(rental.clientSnapshot.lastName)} (#${rental.rentalNumber})</span>
+      ${rental.rentalCard ? `<span class="badge badge-primary">🏷️ ${escapeHtml(rental.rentalCard)}</span>` : ''}
+    </div>
+  `;
+  document.getElementById('ret-rental-info').innerHTML = `
+    <div>Време: ${formatDuration(Date.now() - rental.startTime)}</div>
+    ${rental.notes ? `<div style="margin-top:0.35rem; font-size:0.84rem; font-weight:700; color:var(--color-red);">Забелешка: ${escapeHtml(rental.notes)}</div>` : ''}
+  `;
 
   const itemsContainer = document.getElementById('ret-items-list');
   itemsContainer.innerHTML = (rental.items || []).map((item, idx) => {
@@ -1912,8 +2280,11 @@ function renderPaymentsTable() {
       <div class="data-card">
         <div class="data-card-header">
           <div>
-            <strong>${r.clientSnapshot.firstName} ${r.clientSnapshot.lastName}</strong>
-            <div style="font-size:0.8rem; color:var(--text-muted);">📞 ${r.clientSnapshot.phone}</div>
+            <div style="display:flex; align-items:center; flex-wrap:wrap; gap:0.35rem;">
+              <strong>${escapeHtml(r.clientSnapshot.firstName)} ${escapeHtml(r.clientSnapshot.lastName)}</strong>
+              ${r.rentalCard ? `<span class="badge badge-primary">🏷️ ${escapeHtml(r.rentalCard)}</span>` : ''}
+            </div>
+            <div style="font-size:0.8rem; color:var(--text-muted);">📞 ${escapeHtml(r.clientSnapshot.phone)}</div>
           </div>
           <span class="badge ${r.isPaid ? 'badge-success' : 'badge-warning'}">${r.isPaid ? 'Платено' : 'Долг'}</span>
         </div>
@@ -1922,6 +2293,12 @@ function renderPaymentsTable() {
           <span style="color:var(--text-muted);">Износ:</span>
           <span style="font-size:1.15rem; font-weight:800;">${r.totalAmount.toFixed(1)}${getCurrencySymbol()}</span>
         </div>
+
+        ${r.notes ? `
+          <div style="font-size:0.8rem; font-weight:700; color:var(--color-red); margin-top:0.25rem;">
+            Забелешка: ${escapeHtml(r.notes)}
+          </div>
+        ` : ''}
 
         <div class="data-card-actions">
           ${!r.isPaid ? `<button class="btn btn-primary btn-sm" onclick="quickMarkPaid('${r.id}')">Наплати</button>` : `<span style="font-size:0.8rem; color:var(--success);">✓ Завршено</span>`}
@@ -1933,9 +2310,15 @@ function renderPaymentsTable() {
   if (deskTbody) {
     deskTbody.innerHTML = list.map(r => `
       <tr>
-        <td><strong>#${r.rentalNumber}</strong></td>
-        <td><strong>${r.clientSnapshot.firstName} ${r.clientSnapshot.lastName}</strong></td>
-        <td>${r.clientSnapshot.phone}</td>
+        <td>
+          <strong>#${r.rentalNumber}</strong>
+          ${r.rentalCard ? `<div style="margin-top:2px;"><span class="badge badge-primary">🏷️ ${escapeHtml(r.rentalCard)}</span></div>` : ''}
+        </td>
+        <td>
+          <strong>${escapeHtml(r.clientSnapshot.firstName)} ${escapeHtml(r.clientSnapshot.lastName)}</strong>
+          ${r.notes ? `<div style="font-size:0.78rem; font-weight:700; color:var(--color-red); margin-top:2px;">Забелешка: ${escapeHtml(r.notes)}</div>` : ''}
+        </td>
+        <td>${escapeHtml(r.clientSnapshot.phone)}</td>
         <td>${new Date(r.startTime).toLocaleDateString('mk-MK')}</td>
         <td><strong>${r.totalAmount.toFixed(1)}${getCurrencySymbol()}</strong></td>
         <td><span class="badge ${r.isPaid ? 'badge-success' : 'badge-warning'}">${r.isPaid ? 'Платено' : 'Ненаплатено'}</span></td>
@@ -2329,7 +2712,10 @@ async function resetAllData() {
       newRentalState = { clientId: null, selectedQuantities: {} };
 
       await saveToStorage();
-      try { localStorage.removeItem(STORAGE_KEY); } catch (_) { }
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+        localStorage.removeItem(`${LS_FALLBACK_KEY}:${STORAGE_KEY}`);
+      } catch (_) { }
 
       setupCategoryChips();
       setupSettingsPrices();
