@@ -99,18 +99,77 @@ const DEFAULT_PRICES = {
   helmet: 150, goggles: 100, gloves: 100, set: 500, suit: 300
 };
 
+// Редослед на категории на опрема (САНКА, СКИИ, СЕТ, СТАПОВИ, КОНДУРИ, КАЦИГА, НАОЧАРИ, РАКАВИЦИ, БОРД, ОДЕЛО)
+// Овој објект го контролира редоследот на опремата во сите форми, табели и филтри
 const CATEGORIES = {
-  skis: { name: 'Скии', icon: '⛷️', unitType: 'pair' },
-  board: { name: 'Борд', icon: '🏂', unitType: 'piece' },
   sled: { name: 'Санка', icon: '🛷', unitType: 'piece' },
+  skis: { name: 'Скии', icon: '⛷️', unitType: 'pair' },
+  set: { name: 'Сет', icon: '🎿', unitType: 'set' },
   poles: { name: 'Стапови', icon: '🦯', unitType: 'pair' },
   boots: { name: 'Кондури', icon: '⛸️', unitType: 'pair' },
   helmet: { name: 'Кацига', icon: '🪖', unitType: 'piece' },
   goggles: { name: 'Наочари', icon: '🥽', unitType: 'piece' },
-  gloves: { name: 'Раквици', icon: '🧤', unitType: 'pair' },
-  set: { name: 'Сет', icon: '🎿', unitType: 'set' },
+  gloves: { name: 'Ракавици', icon: '🧤', unitType: 'pair' },
+  board: { name: 'Борд', icon: '🏂', unitType: 'piece' },
   suit: { name: 'Одело', icon: '🧥', unitType: 'piece' }
 };
+
+// Помошна функција: ги враќа сите непразни коментари/картички внесени за поединечните парчиња од ставката
+function getItemPieceNotes(item) {
+  if (!item || !Array.isArray(item.pieceNotes)) return [];
+  return item.pieceNotes
+    .map(n => (typeof n === 'string' ? n.trim() : ''))
+    .filter(Boolean);
+}
+
+// Помошна функција: генерира HTML за одделни компактни тагови (🏷️ картичка/коментар) за секое парче опрема;
+// кога isReturned е true, таговите се означуваат со класата returned за пречкртан (strikethrough) приказ
+function renderPieceNoteTagsHtml(notes, isReturned = false) {
+  if (!Array.isArray(notes) || notes.length === 0) return '';
+  const returnedClass = isReturned ? ' returned' : '';
+  return notes
+    .map(n => (typeof n === 'string' ? n.trim() : ''))
+    .filter(Boolean)
+    .map(note => `<span class="gear-piece-note-tag${returnedClass}">🏷️ ${escapeHtml(note)}</span>`)
+    .join('');
+}
+
+// Враќа локален клуч за датум (YYYY-MM-DD) за дневно групирање на изнајмувањата
+function getLocalDateKey(ts) {
+  const d = new Date(ts || Date.now());
+  if (isNaN(d.getTime())) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+// Пресметува следен дневен реден број (1, 2, 3...) за денот на изнајмување; секој нов ден започнува од 1 (001)
+function getNextDailyRentalNumber(startTime) {
+  const targetDay = getLocalDateKey(startTime);
+  const sameDay = (db.rentals || []).filter(r => getLocalDateKey(r.startTime) === targetDay);
+  const dailyNums = sameDay
+    .map(r => r.rentalNumber)
+    .filter(n => typeof n === 'number' && n >= 1 && n < 1000);
+  const maxDaily = dailyNums.length > 0 ? Math.max(...dailyNums) : sameDay.length;
+  return maxDaily + 1;
+}
+
+// Го форматира редниот број како 3-цифрен код без знакот # (001, 002...)
+function formatRentalCode(rental) {
+  if (!rental) return '000';
+  const raw = rental.rentalNumber;
+  if (typeof raw === 'number' && raw >= 1 && raw < 1000) {
+    return String(raw).padStart(3, '0');
+  }
+  const dayKey = getLocalDateKey(rental.startTime);
+  const sameDaySorted = (db.rentals || [])
+    .filter(r => getLocalDateKey(r.startTime) === dayKey)
+    .sort((a, b) => (a.startTime || 0) - (b.startTime || 0));
+  const idx = sameDaySorted.findIndex(r => r.id === rental.id);
+  const seq = idx >= 0 ? idx + 1 : 1;
+  return String(seq).padStart(3, '0');
+}
 
 function formatQtyText(catKey, qty) {
   const n = Math.max(0, parseInt(qty, 10) || 0);
@@ -636,12 +695,19 @@ function calculateDaysBetween(startDate, endDate) {
   return Math.max(1, diffDays + 1);
 }
 
+// Ажурирање на живите бројачи (секоја секунда) за поминатото време на картичките и во табелата ИЗНАЈМУВАЊА
 function updateLiveCounters() {
   const now = Date.now();
+  // Ажурирај го тајмерот на мобилните/Табла картички (.rental-timer)
   document.querySelectorAll('.rental-timer[data-start]').forEach(el => {
     const start = parseInt(el.getAttribute('data-start'));
     const span = el.querySelector('.timer-text');
     if (span) span.textContent = formatDuration(now - start);
+  });
+  // Ажурирај го третиот ред (поминато време) во десктоп табелата колона ИЗНАЈМЕНО
+  document.querySelectorAll('.rentals-start-elapsed[data-start]').forEach(el => {
+    const start = parseInt(el.getAttribute('data-start'));
+    el.textContent = formatDuration(now - start);
   });
 }
 
@@ -673,15 +739,22 @@ function filterEquipByCategory(catKey) {
   renderEquipmentTable();
 }
 
+// Гради HTML картичка за едно изнајмување (се користи во КОНТРОЛНА ТАБЛА и мобилната верзија на ИЗНАЈМУВАЊА)
 function buildRentalCardHtml(r, now, cardClass = 'rental-card') {
   const isCompleted = r.status === 'completed';
   const isOverdue = !isCompleted && now > r.expectedReturnTime;
-  const expDate = new Date(r.expectedReturnTime);
-  const expFormatted = `${expDate.getHours().toString().padStart(2, '0')}:${expDate.getMinutes().toString().padStart(2, '0')}`;
+  const expDate = r.expectedReturnTime ? new Date(r.expectedReturnTime) : null;
+  const expFormatted = expDate ? `${expDate.getHours().toString().padStart(2, '0')}:${expDate.getMinutes().toString().padStart(2, '0')}` : '';
+  // Форматирање само на датумот за очекувано враќање (без час) за приказ во rental-timer десно
+  const expDateOnlyStr = expDate ? expDate.toLocaleDateString('mk-MK') : '';
   const durationMs = isCompleted ? ((r.actualReturnTime || now) - r.startTime) : (now - r.startTime);
   const returnedDateStr = r.actualReturnTime
     ? `${new Date(r.actualReturnTime).toLocaleDateString('mk-MK')} ${new Date(r.actualReturnTime).getHours().toString().padStart(2, '0')}:${new Date(r.actualReturnTime).getMinutes().toString().padStart(2, '0')}`
     : '';
+  // Проверува дали изнајмувањето има нови картички/коментари по парче (за да се сочува legacy r.rentalCard само кај стари записи)
+  const hasPerPieceNotes = (r.items || []).some(item => getItemPieceNotes(item).length > 0);
+  const phoneText = r.clientSnapshot?.phone ? `📞 ${escapeHtml(r.clientSnapshot.phone)}` : '';
+  const memberCardText = r.clientSnapshot?.cardNumber ? `${phoneText ? ' | ' : ''}💳 ${escapeHtml(r.clientSnapshot.cardNumber)}` : '';
 
   return `
     <div class="${cardClass} ${isOverdue ? 'overdue' : ''}">
@@ -689,43 +762,57 @@ function buildRentalCardHtml(r, now, cardClass = 'rental-card') {
         <div class="data-card-header">
           <div>
             <strong style="font-size:1rem; color:var(--primary); cursor:pointer;" onclick="openClientDetailsModal('${r.clientId}')">${escapeHtml(r.clientSnapshot.firstName)} ${escapeHtml(r.clientSnapshot.lastName)}</strong>
-            <div style="font-size:0.8rem; color:var(--text-muted);">📞 ${escapeHtml(r.clientSnapshot.phone || '')} ${r.clientSnapshot.cardNumber ? '| 💳 ' + escapeHtml(r.clientSnapshot.cardNumber) : ''}</div>
+            ${(phoneText || memberCardText) ? `<div style="font-size:0.8rem; color:var(--text-muted);">${phoneText}${memberCardText}</div>` : ''}
           </div>
-          ${r.rentalCard ? `<span class="badge badge-primary">🏷️ ${escapeHtml(r.rentalCard)}</span>` : ''}
-          <span class="badge badge-gray" style="display: none;">#${r.rentalNumber}</span>
+          <div style="display:flex; align-items:center; gap:0.35rem; flex-shrink:0;">
+            ${(!hasPerPieceNotes && r.rentalCard) ? `<span class="badge badge-primary">🏷️ ${escapeHtml(r.rentalCard)}</span>` : ''}
+            <span class="badge badge-gray">${escapeHtml(formatRentalCode(r))}</span>
+          </div>
         </div>
 
+        <!-- Ред со тајмер: лево поминато време (⏱), десно (right-aligned) датум на очекувано враќање без час -->
         <div class="rental-timer" ${isCompleted ? '' : `data-start="${r.startTime}"`}>
-          <span>⏱</span>
-          <span class="timer-text">${formatDuration(durationMs)}</span>
+          <span style="display:inline-flex; align-items:center; gap:6px;">
+            <span>⏱</span>
+            <span class="timer-text">${formatDuration(durationMs)}</span>
+          </span>
+          ${expDateOnlyStr ? `<span class="rental-expected-date" title="Очекувано враќање">📅 ${escapeHtml(expDateOnlyStr)}</span>` : ''}
         </div>
 
 ${false ? `<div style="font-size: 0.8rem; color: ${isOverdue ? 'var(--danger)' : 'var(--text-muted)'}; margin-bottom: 0.4rem; font-weight: ${isOverdue ? '700' : '500'};">
   ${isCompleted ? `✅ Вратено: ${returnedDateStr}` : (isOverdue ? `⚠️ РОКОТ Е ПОМИНАТ: ${expFormatted}` : `📅 Рок: ${expFormatted}`)}
 </div>` : ''}
 
+        <!-- Листа на изнајмена опрема: секое изнајмено парче се прикажува во посебен ред без 1x/2x префикс,
+             со соодветниот таг за картичка/коментар веднаш до него (пречкртано за вратените парчиња) -->
         <div class="rental-items-list">
           ${(r.items || []).map(item => {
     const totalQty = item.quantity || 1;
-    const returnedQty = item.returned ? totalQty : (item.returnedQuantity || 0);
-    const remainingQty = Math.max(0, totalQty - returnedQty);
-    const isPartial = !item.returned && returnedQty > 0 && remainingQty > 0;
+    const returnedQty = Math.min(totalQty, Math.max(0, item.returned ? totalQty : (item.returnedQuantity || 0)));
     const cat = CATEGORIES[item.category];
-    const textLabel = isPartial && cat
-      ? `${remainingQty} од [${totalQty}] - ${cat.name.toUpperCase()}`
-      : formatRentalItemLabel(item);
-    const badgeHtml = item.returned
-      ? '<span class="badge badge-success">Вратено</span>'
-      : (isPartial
-        ? `<span class="badge badge-warning">${returnedQty} [од ${totalQty}] Вратено</span>`
-        : '<span class="badge badge-danger">Изнајмено</span>');
+    const catLabel = cat ? cat.name.toUpperCase() : (item.code || item.category || 'Опрема');
+    const rawPieceNotes = Array.isArray(item.pieceNotes) ? item.pieceNotes : [];
+    const pieceRows = [];
 
-    return `
-              <div class="rental-item-row ${item.returned ? 'item-returned' : ''}">
-                <span style="display:inline-flex; align-items:center; gap:6px;"><span class="chip-emoji">${cat?.icon || '🎿'}</span><span class="rental-item-label"><strong>${escapeHtml(textLabel)}</strong></span></span>
+    for (let pieceIdx = 0; pieceIdx < totalQty; pieceIdx++) {
+      const isPieceReturned = item.returned || pieceIdx < returnedQty;
+      const note = typeof rawPieceNotes[pieceIdx] === 'string' ? rawPieceNotes[pieceIdx].trim() : '';
+      const noteHtml = note ? `<span class="gear-piece-note-tag${isPieceReturned ? ' returned' : ''}">🏷️ ${escapeHtml(note)}</span>` : '';
+      const badgeHtml = isPieceReturned
+        ? '<span class="badge badge-success">Вратено</span>'
+        : '<span class="badge badge-danger">Изнајмено</span>';
+
+      pieceRows.push(`
+              <div class="rental-item-row ${isPieceReturned ? 'item-returned' : ''}">
+                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; min-width:0;">
+                  <span style="display:inline-flex; align-items:center; gap:6px;"><span class="chip-emoji">${cat?.icon || '🎿'}</span><span class="rental-item-label"><strong>${escapeHtml(catLabel)}</strong></span></span>
+                  ${noteHtml}
+                </div>
                 ${badgeHtml}
               </div>
-            `;
+            `);
+    }
+    return pieceRows.join('');
   }).join('')}
         </div>
 
@@ -869,7 +956,8 @@ function renderDashboard() {
 
     if (query) {
       const clientText = `${r.clientSnapshot?.firstName || ''} ${r.clientSnapshot?.lastName || ''} ${r.clientSnapshot?.phone || ''} ${r.clientSnapshot?.cardNumber || ''} ${r.rentalCard || ''}`;
-      const itemsText = (r.items || []).map(i => `${CATEGORIES[i.category]?.name || ''} ${i.code || ''} ${i.name || ''} ${i.size || ''}`).join(' ');
+      // Вклучува пребарување и по внесените картички/коментари за секое парче опрема (pieceNotes)
+      const itemsText = (r.items || []).map(i => `${CATEGORIES[i.category]?.name || ''} ${i.code || ''} ${i.name || ''} ${i.size || ''} ${getItemPieceNotes(i).join(' ')}`).join(' ');
       return matchesTranslitSearch(`${clientText} ${itemsText}`, query);
     }
     return true;
@@ -947,8 +1035,9 @@ function renderRentalsTable() {
 
     if (query) {
       const clientText = `${r.clientSnapshot?.firstName || ''} ${r.clientSnapshot?.lastName || ''} ${r.clientSnapshot?.phone || ''} ${r.clientSnapshot?.cardNumber || ''} ${r.rentalCard || ''}`;
-      const itemsText = (r.items || []).map(i => `${CATEGORIES[i.category]?.name || ''} ${i.code || ''} ${i.name || ''} ${i.size || ''}`).join(' ');
-      return matchesTranslitSearch(`${clientText} #${r.rentalNumber} ${itemsText}`, query);
+      // Вклучува пребарување и по картички/коментари за поединечни парчиња (pieceNotes), дневен број (001) и општа забелешка
+      const itemsText = (r.items || []).map(i => `${CATEGORIES[i.category]?.name || ''} ${i.code || ''} ${i.name || ''} ${i.size || ''} ${getItemPieceNotes(i).join(' ')}`).join(' ');
+      return matchesTranslitSearch(`${clientText} ${formatRentalCode(r)} ${itemsText} ${r.notes || ''}`, query);
     }
     return true;
   });
@@ -969,36 +1058,73 @@ function renderRentalsTable() {
     mobContainer.innerHTML = list.map(r => buildRentalCardHtml(r, now, 'data-card')).join('');
   }
 
+  // Генерирање на 7-колонската десктоп табела во ИЗНАЈМУВАЊА:
+  // 1. Клиент & Телефон | 2. Изнајмена опрема (+ тагови за картичка десно) | 3. Забелешка | 4. Изнајмено (датум/час/траење) | 5. Враќање (датум) | 6. Платено | 7. Акции
   if (deskTbody) {
+    const now = Date.now();
     deskTbody.innerHTML = list.map(r => {
+      const isCompleted = r.status === 'completed';
+      const isOverdue = !isCompleted && r.expectedReturnTime && now > r.expectedReturnTime;
       const start = new Date(r.startTime);
-      const startStr = `${start.toLocaleDateString('mk-MK')} ${start.getHours().toString().padStart(2, '0')}:${start.getMinutes().toString().padStart(2, '0')}`;
-      const durationStr = r.actualReturnTime ? formatDuration(r.actualReturnTime - r.startTime) : formatDuration(Date.now() - r.startTime);
+      const startDateOnly = start.toLocaleDateString('mk-MK');
+      const startTimeOnly = `${start.getHours().toString().padStart(2, '0')}:${start.getMinutes().toString().padStart(2, '0')}`;
+      const durationStr = r.actualReturnTime ? formatDuration(r.actualReturnTime - r.startTime) : formatDuration(now - r.startTime);
+      const expectedDateStr = r.expectedReturnTime ? new Date(r.expectedReturnTime).toLocaleDateString('mk-MK') : '-';
+      const hasPerPieceNotes = (r.items || []).some(i => getItemPieceNotes(i).length > 0);
 
-      const itemsBadgeStr = (r.items || []).map(i => {
-        const icon = CATEGORIES[i.category]?.icon || '🎿';
+      // Гради посебен ред (rentals-gear-row) за СЕКОЕ изнајмено парче опрема (без 1x/2x префикс),
+      // со соодветниот таг за картичка/коментар веднаш десно од беџот (пречкртан кога парчето е вратено)
+      const itemsBadgeStr = (r.items || []).map((i, itemIdx) => {
+        const cat = CATEGORIES[i.category];
+        const icon = cat?.icon || '🎿';
+        const catLabel = cat ? cat.name.toUpperCase() : (i.code || i.category || 'Опрема');
         const totalQty = i.quantity || 1;
         const returnedQty = Math.min(totalQty, Math.max(0, i.returned ? totalQty : (i.returnedQuantity || 0)));
-        const remainingQty = Math.max(0, totalQty - returnedQty);
-        const renderBadge = (qty, isReturned) => `
-          <span class="badge ${isReturned ? 'rental-table-item-returned' : 'rental-table-item-rented'}">
-            ${icon} <span class="rental-item-label">${escapeHtml(formatRentalItemLabel(i, qty))}</span>
-          </span>
-        `;
+        const rawPieceNotes = Array.isArray(i.pieceNotes) ? i.pieceNotes : [];
+        const pieceRows = [];
 
-        if (i.returned || remainingQty === 0) return renderBadge(totalQty, true);
-        if (returnedQty > 0) return renderBadge(returnedQty, true) + renderBadge(remainingQty, false);
-        return renderBadge(totalQty, false);
+        for (let pieceIdx = 0; pieceIdx < totalQty; pieceIdx++) {
+          const isPieceReturned = i.returned || pieceIdx < returnedQty;
+          const note = typeof rawPieceNotes[pieceIdx] === 'string' ? rawPieceNotes[pieceIdx].trim() : '';
+          const legacyNote = (!note && !hasPerPieceNotes && itemIdx === 0 && pieceIdx === 0 && r.rentalCard) ? r.rentalCard : '';
+          const finalNote = note || legacyNote;
+          const notesHtml = finalNote ? renderPieceNoteTagsHtml([finalNote], isPieceReturned) : '';
+
+          pieceRows.push(`
+            <div class="rentals-gear-row">
+              <span class="badge ${isPieceReturned ? 'rental-table-item-returned' : 'rental-table-item-rented'}">
+                ${icon} <span class="rental-item-label">${escapeHtml(catLabel)}</span>
+              </span>
+              ${notesHtml ? `<span class="rentals-piece-notes-inline">${notesHtml}</span>` : ''}
+            </div>
+          `);
+        }
+        return pieceRows.join('');
       }).join('');
 
       return `
         <tr>
-          <td>${r.rentalCard ? `<span class="badge badge-primary">🏷️ ${escapeHtml(r.rentalCard)}</span>` : '-'}</td>
-          <td><strong style="color:var(--primary); cursor:pointer;" onclick="openClientDetailsModal('${r.clientId}')">${r.clientSnapshot.firstName} ${r.clientSnapshot.lastName}</strong><br><span style="color:var(--text-muted); font-size:0.8rem;">${r.clientSnapshot.phone}</span></td>
+          <td><strong>${escapeHtml(formatRentalCode(r))}</strong></td>
+          <td>
+            <strong style="color:var(--primary); cursor:pointer;" onclick="openClientDetailsModal('${r.clientId}')">${escapeHtml(r.clientSnapshot.firstName)} ${escapeHtml(r.clientSnapshot.lastName)}</strong>
+            ${r.clientSnapshot.phone ? `<br><span style="color:var(--text-muted); font-size:0.8rem;">${escapeHtml(r.clientSnapshot.phone)}</span>` : ''}
+          </td>
           <td class="rentals-col-gear"><div class="rentals-gear-badges">${itemsBadgeStr}</div></td>
-          <td class="rentals-col-notes">${r.notes ? `<span style="font-size:0.82rem; font-weight:700; color:var(--color-red);">${escapeHtml(r.notes)}</span>` : '<span style="color:var(--text-muted);">-</span>'}</td>
-          <td>${startStr}</td>
-          <td>${durationStr}</td>
+          <td class="rentals-col-notes">${r.notes ? `<span style="font-size:0.82rem; font-style: italic; font-weight:700; ">${escapeHtml(r.notes)}</span>` : '<span style="color:var(--text-muted);">-</span>'}</td>
+          <td>
+            <!-- Колона ИЗНАЈМЕНО во 3 реда: датум, час на изнајмување, и поминато време -->
+            <div class="rentals-start-cell">
+              <span class="rentals-start-date">${escapeHtml(startDateOnly)}</span>
+              
+              <span class="rentals-start-time">${escapeHtml(startTimeOnly)}</span>
+              <br /> <span></span>
+              <span class="rentals-start-elapsed" ${isCompleted ? '' : `data-start="${r.startTime}"`}>${escapeHtml(durationStr)}</span>
+            </div>
+          </td>
+          <td>
+            <!-- Колона ВРАЌАЊЕ: го прикажува само датумот за очекувано враќање (без час) -->
+            <span style="font-weight:${isOverdue ? '700' : '600'}; color:${isOverdue ? 'var(--color-red)' : 'var(--color-text)'};">${escapeHtml(expectedDateStr)}</span>
+          </td>
           <td><span class="badge ${r.isPaid ? 'badge-success' : 'badge-warning'}">${r.isPaid ? 'Платено' : 'Ненаплатено'}</span></td>
           <td>
             <div class="rentals-actions-stack">
@@ -1432,6 +1558,7 @@ function editClientItem(id) {
   openModal('modal-client');
 }
 
+// Зачувување на нов или изменет клиент преку модалот за клиенти (телефонот е опционален)
 function saveClientItem() {
   const editId = document.getElementById('cl-edit-id').value;
   const firstName = document.getElementById('cl-fname').value.trim();
@@ -1440,8 +1567,8 @@ function saveClientItem() {
   const cardNumber = document.getElementById('cl-card').value.trim();
   const notes = document.getElementById('cl-notes').value.trim();
 
-  if (!firstName || !phone) {
-    showToast('Внесете Име и Телефон за клиентот!', 'error');
+  if (!firstName) {
+    showToast('Внесете Име за клиентот!', 'error');
     return;
   }
 
@@ -1505,7 +1632,7 @@ function openClientDetailsModal(clientId) {
         <div style="background-color: var(--bg); border: 1px solid var(--surface-border); border-radius: var(--radius-md); padding: 0.75rem; margin-bottom: 0.75rem;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 0.5rem; padding-bottom: 0.4rem; border-bottom: 1px solid var(--surface-border); flex-wrap:wrap; gap:0.4rem;">
             <div style="display:flex; align-items:center; flex-wrap:wrap; gap:0.35rem;">
-              <strong style="color:var(--primary); font-size:0.92rem;">Изнајмување #${rental.rentalNumber}</strong>
+              <strong style="color:var(--primary); font-size:0.92rem;">Изнајмување ${escapeHtml(formatRentalCode(rental))}</strong>
               ${rental.rentalCard ? `<span class="badge badge-primary">🏷️ ${escapeHtml(rental.rentalCard)}</span>` : ''}
               <span style="font-size:0.8rem; color:var(--text-muted);">(${formatDuration(Date.now() - rental.startTime)})</span>
             </div>
@@ -1585,11 +1712,13 @@ function openClientDetailsModal(clientId) {
 // ==========================================
 // NEW RENTAL MODAL FLOW
 // ==========================================
+// Отворање на модалот за НОВО изнајмување: ги ресетира состојбите, тајмингот и поединечните полиња за картички/коментари
 function openNewRentalModal() {
   newRentalState = {
     editingRentalId: null,
     clientId: null,
     selectedQuantities: {},
+    pieceNotesByCategory: {},
     lockedCategories: null,
     minQuantities: {}
   };
@@ -1620,20 +1749,28 @@ function openNewRentalModal() {
 
   document.getElementById('nr-pay-status').value = 'unpaid';
   document.getElementById('nr-pay-method-group').style.display = 'none';
-  document.getElementById('nr-rental-card').value = '';
   document.getElementById('nr-notes').value = '';
   document.getElementById('nr-currency-label').textContent = getCurrencySymbol();
+
+  const addChipsWrap = document.getElementById('nr-edit-add-chips-wrap');
+  if (addChipsWrap) addChipsWrap.style.display = 'none';
+  const priceHelper = document.getElementById('nr-edit-price-helper');
+  if (priceHelper) priceHelper.style.display = 'none';
+  const totalInput = document.getElementById('nr-total-amount');
+  if (totalInput) totalInput.classList.remove('nr-price-needs-check');
 
   openModal('modal-new-rental');
 }
 
+// Отворање на модалот во режим за ИЗМЕНА на активно или делумно вратено изнајмување:
+// Секое парче се прикажува во посебен ред (вратените како пречкртани, активните со можност за Врати/картичка),
+// а преку чиповите (+ 🛷, + ⛷️...) може да се додаде било кој тип на опрема
 function openEditRentalModal(rentalId) {
   const rental = db.rentals.find(r => r.id === rentalId);
   if (!rental || (rental.status !== 'active' && rental.status !== 'partially_returned')) return;
 
-  const selectedQuantities = {};
+  const editPiecesByCategory = {};
   const lockedCategories = [];
-  const minQuantities = {};
 
   (rental.items || []).forEach(item => {
     const catKey = item.category;
@@ -1641,20 +1778,35 @@ function openEditRentalModal(rentalId) {
     if (!lockedCategories.includes(catKey)) lockedCategories.push(catKey);
     const totalQty = item.quantity || 1;
     const returnedQty = item.returned ? totalQty : (item.returnedQuantity || 0);
-    selectedQuantities[catKey] = (selectedQuantities[catKey] || 0) + totalQty;
-    minQuantities[catKey] = (minQuantities[catKey] || 0) + returnedQty;
+    if (!editPiecesByCategory[catKey]) editPiecesByCategory[catKey] = [];
+
+    const existingNotes = Array.isArray(item.pieceNotes) ? item.pieceNotes : [];
+    for (let i = 0; i < totalQty; i++) {
+      const isReturned = i < returnedQty;
+      editPiecesByCategory[catKey].push({
+        note: typeof existingNotes[i] === 'string' ? existingNotes[i] : '',
+        returned: isReturned,
+        isAlreadyReturned: isReturned,
+        isNew: false
+      });
+    }
   });
 
   newRentalState = {
     editingRentalId: rental.id,
     clientId: rental.clientId,
-    selectedQuantities,
-    lockedCategories,
-    minQuantities
+    selectedQuantities: {},
+    pieceNotesByCategory: {},
+    editPiecesByCategory,
+    lockedCategories: [...lockedCategories],
+    originalCategories: [...lockedCategories],
+    originalTotalAmount: Number(rental.totalAmount || 0),
+    manualPriceEdited: false,
+    minQuantities: {}
   };
 
   const titleEl = document.getElementById('nr-modal-title');
-  if (titleEl) titleEl.innerHTML = `<span>✏️</span> Измени изнајмување #${rental.rentalNumber || ''}`;
+  if (titleEl) titleEl.innerHTML = `<span>✏️</span> Измени изнајмување ${escapeHtml(formatRentalCode(rental))}`;
 
   const pickerRow = document.getElementById('nr-client-picker-row');
   if (pickerRow) pickerRow.style.display = 'none';
@@ -1667,16 +1819,25 @@ function openEditRentalModal(rentalId) {
 
   const client = db.clients.find(c => c.id === rental.clientId) || rental.clientSnapshot || {};
   document.getElementById('nr-sel-name').textContent = `${client.firstName || ''} ${client.lastName || ''}`.trim();
-  document.getElementById('nr-sel-details').textContent = `📞 ${client.phone || ''} ${client.cardNumber ? '| 💳 ' + client.cardNumber : ''}`;
+  const phonePart = client.phone ? `📞 ${client.phone}` : '';
+  const cardPart = client.cardNumber ? `${phonePart ? ' | ' : ''}💳 ${client.cardNumber}` : '';
+  document.getElementById('nr-sel-details').textContent = `${phonePart}${cardPart}`;
   document.getElementById('nr-selected-client-box').style.display = 'flex';
 
-  document.getElementById('nr-rental-card').value = rental.rentalCard || '';
   document.getElementById('nr-start-time').value = toDatetimeLocal(rental.startTime || Date.now());
   document.getElementById('nr-expected-time').value = toDatetimeLocal(rental.expectedReturnTime || Date.now());
 
   renderRentalGearRows();
+  renderEditAddChips();
 
-  document.getElementById('nr-total-amount').value = Number(rental.totalAmount || 0).toFixed(1);
+  const totalInput = document.getElementById('nr-total-amount');
+  if (totalInput) {
+    totalInput.value = Number(rental.totalAmount || 0).toFixed(1);
+    totalInput.classList.remove('nr-price-needs-check');
+  }
+  const priceHelper = document.getElementById('nr-edit-price-helper');
+  if (priceHelper) priceHelper.style.display = 'none';
+
   document.getElementById('nr-pay-status').value = rental.isPaid ? 'paid' : 'unpaid';
   document.getElementById('nr-pay-method-group').style.display = rental.isPaid ? 'block' : 'none';
   document.getElementById('nr-pay-method').value = rental.paymentMethod || 'cash';
@@ -1686,7 +1847,264 @@ function openEditRentalModal(rentalId) {
   openModal('modal-new-rental');
 }
 
+// Ги исцртува брзите чипови (+ и емоџи со ALL CAPS tooltip) над секцијата 3. Време и наплата
+// за додавање на било кој тип опрема при измена на изнајмување
+function renderEditAddChips() {
+  const wrap = document.getElementById('nr-edit-add-chips-wrap');
+  const container = document.getElementById('nr-edit-add-chips');
+  if (!wrap || !container) return;
+
+  wrap.style.display = 'block';
+  container.innerHTML = Object.entries(CATEGORIES).map(([catKey, cat]) => `
+    <button type="button"
+      class="nr-edit-add-chip"
+      onclick="addEditRentalPiece('${catKey}')"
+      title="${escapeHtml(cat.name.toUpperCase())}">
+      <span>+</span><span class="nr-edit-add-chip-emoji">${cat.icon}</span>
+    </button>
+  `).join('');
+}
+
+// Означува дека операторот рачно ја изменил цената во #nr-total-amount за да не се препише автоматски
+function onManualRentalPriceInput() {
+  if (newRentalState.editingRentalId) {
+    newRentalState.manualPriceEdited = true;
+  }
+}
+
+// Применува избрана цена од помошните пилови (Стара цена / Нова сума) во #nr-total-amount
+function applyEditRentalPrice(amount) {
+  const totalInput = document.getElementById('nr-total-amount');
+  if (totalInput) {
+    totalInput.value = Number(amount || 0).toFixed(1);
+    totalInput.classList.remove('nr-price-needs-check');
+  }
+  newRentalState.manualPriceEdited = true;
+}
+
+// Пресметува и прикажува помошна лента за цената при Измени изнајмување кога се додава или враќа опрема:
+// При додавање на нова опрема ја додава цената, а при замена (враќање + додавање) ја пресметува нето разликата
+function updateEditPriceHelper() {
+  if (!newRentalState.editingRentalId) return;
+  const totalInput = document.getElementById('nr-total-amount');
+  const helper = document.getElementById('nr-edit-price-helper');
+  if (!totalInput || !helper) return;
+
+  const startVal = document.getElementById('nr-start-time')?.value;
+  const expVal = document.getElementById('nr-expected-time')?.value;
+  const days = (startVal && expVal) ? calculateDaysBetween(startVal, expVal) : 1;
+
+  let addedValue = 0;
+  let returnedValue = 0;
+  let addedCount = 0;
+  let newlyReturnedCount = 0;
+
+  for (const [catKey, pieces] of Object.entries(newRentalState.editPiecesByCategory || {})) {
+    const unitPrice = getCategoryPrice(catKey) * days;
+    (pieces || []).forEach(p => {
+      if (p.isNew && !p.returned) {
+        addedValue += unitPrice;
+        addedCount++;
+      } else if (p.returned && !p.isAlreadyReturned) {
+        returnedValue += unitPrice;
+        newlyReturnedCount++;
+      }
+    });
+  }
+
+  const orig = Number(newRentalState.originalTotalAmount || 0);
+  const hasChanges = addedCount > 0 || newlyReturnedCount > 0;
+
+  if (!hasChanges) {
+    totalInput.classList.remove('nr-price-needs-check');
+    helper.style.display = 'none';
+    helper.innerHTML = '';
+    if (!newRentalState.manualPriceEdited) {
+      totalInput.value = orig.toFixed(1);
+    }
+    return;
+  }
+
+  const netSuggested = Math.max(0, orig + addedValue - returnedValue);
+  const addedOnlyTotal = Math.max(0, orig + addedValue);
+  const sym = getCurrencySymbol();
+
+  if (!newRentalState.manualPriceEdited) {
+    totalInput.value = netSuggested.toFixed(1);
+  }
+  totalInput.classList.add('nr-price-needs-check');
+  helper.style.display = 'flex';
+  helper.innerHTML = `
+    <span>Промена на опрема:</span>
+    <button type="button" class="nr-edit-price-pill" onclick="applyEditRentalPrice(${orig})">Стара: ${orig.toFixed(1)}${sym}</button>
+    <button type="button" class="nr-edit-price-pill" onclick="applyEditRentalPrice(${netSuggested})">Нова: ${netSuggested.toFixed(1)}${sym}</button>
+    ${(newlyReturnedCount > 0 && addedCount > 0 && addedOnlyTotal !== netSuggested)
+      ? `<button type="button" class="nr-edit-price-pill" onclick="applyEditRentalPrice(${addedOnlyTotal})">+Додадена: ${addedOnlyTotal.toFixed(1)}${sym}</button>`
+      : ''
+    }
+  `;
+}
+
+// Додава ново парче опрема од било која категорија во модалот Измени изнајмување
+function addEditRentalPiece(catKey) {
+  if (!newRentalState.editPiecesByCategory || !CATEGORIES[catKey]) return;
+  if (!Array.isArray(newRentalState.lockedCategories)) newRentalState.lockedCategories = [];
+  if (!newRentalState.lockedCategories.includes(catKey)) {
+    newRentalState.lockedCategories.push(catKey);
+  }
+  if (!Array.isArray(newRentalState.editPiecesByCategory[catKey])) {
+    newRentalState.editPiecesByCategory[catKey] = [];
+  }
+  newRentalState.editPiecesByCategory[catKey].push({
+    note: '',
+    returned: false,
+    isAlreadyReturned: false,
+    isNew: true
+  });
+  renderRentalGearRows();
+  updateEditPriceHelper();
+}
+
+// Го отстранува новододаденото (незачувано) парче во модалот Измени изнајмување
+function removeEditRentalNewPiece(catKey, pieceIdx) {
+  const list = newRentalState.editPiecesByCategory?.[catKey];
+  if (!Array.isArray(list) || !list[pieceIdx]?.isNew) return;
+  list.splice(pieceIdx, 1);
+  if (list.length === 0 && !(newRentalState.originalCategories || []).includes(catKey)) {
+    delete newRentalState.editPiecesByCategory[catKey];
+    newRentalState.lockedCategories = (newRentalState.lockedCategories || []).filter(k => k !== catKey);
+  }
+  renderRentalGearRows();
+  updateEditPriceHelper();
+}
+
+// Означува или откажува враќање на поединечно парче во модалот Измени изнајмување (за замена на опрема)
+function toggleEditRentalPieceReturned(catKey, pieceIdx) {
+  const piece = newRentalState.editPiecesByCategory?.[catKey]?.[pieceIdx];
+  if (!piece || piece.isAlreadyReturned) return;
+  piece.returned = !piece.returned;
+  renderRentalGearRows();
+  updateEditPriceHelper();
+}
+
+// Ажурира картичка/коментар за поединечно парче во модалот Измени изнајмување
+function setEditRentalPieceNote(catKey, pieceIdx, value) {
+  const piece = newRentalState.editPiecesByCategory?.[catKey]?.[pieceIdx];
+  if (piece) piece.note = value;
+}
+
+// Генерира HTML за редовите на поединечни парчиња во модалот Измени изнајмување
+function renderEditGearRows() {
+  const container = document.getElementById('nr-gear-rows');
+  if (!container) return;
+
+  const allowedKeys = Array.isArray(newRentalState.lockedCategories)
+    ? newRentalState.lockedCategories
+    : [];
+
+  container.innerHTML = allowedKeys.map(catKey => {
+    const cat = CATEGORIES[catKey];
+    if (!cat) return '';
+    const pieces = newRentalState.editPiecesByCategory?.[catKey] || [];
+    const activeCount = pieces.filter(p => !p.returned).length;
+    const price = getCategoryPrice(catKey);
+
+    const piecesHtml = pieces.map((piece, pieceIdx) => {
+      if (piece.returned) {
+        return `
+          <div class="nr-edit-piece-row is-returned">
+            <span class="nr-edit-piece-returned">
+              <span>${cat.icon}</span>
+              <s>${escapeHtml(cat.name.toUpperCase())}</s>
+              ${piece.note.trim() ? `<span class="gear-piece-note-tag returned">🏷️ ${escapeHtml(piece.note.trim())}</span>` : ''}
+            </span>
+            <div style="display:flex; align-items:center; gap:0.35rem; flex-shrink:0;">
+              <span class="badge badge-success">Вратено</span>
+              ${!piece.isAlreadyReturned ? `<button type="button" class="btn btn-secondary btn-sm" style="padding:2px 8px; min-height:28px;" onclick="toggleEditRentalPieceReturned('${catKey}', ${pieceIdx})" title="Откажи враќање">↩️</button>` : ''}
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="nr-edit-piece-row">
+          <span class="nr-piece-note-index">${cat.icon} #${pieceIdx + 1}</span>
+          <input type="text"
+            class="nr-piece-note-input"
+            value="${escapeHtml(piece.note)}"
+            placeholder="Картичка / коментар..."
+            oninput="setEditRentalPieceNote('${catKey}', ${pieceIdx}, this.value)">
+          ${piece.isNew
+            ? `<button type="button" class="btn btn-danger btn-sm" style="padding:4px 10px; min-height:32px;" onclick="removeEditRentalNewPiece('${catKey}', ${pieceIdx})" title="Отстрани">✕</button>`
+            : `<button type="button" class="btn btn-success btn-sm" style="padding:4px 10px; min-height:32px;" onclick="toggleEditRentalPieceReturned('${catKey}', ${pieceIdx})">📥 Врати</button>`
+          }
+        </div>
+      `;
+    }).join('');
+
+    return `
+      <div class="nr-gear-group">
+        <div class="nr-gear-row ${activeCount > 0 ? 'active' : ''}" id="nr-gear-row-${catKey}">
+          <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+            <span class="chip-emoji">${cat.icon}</span>
+            <div style="min-width:0;">
+              <div style="font-weight:700; font-size:0.95rem; text-transform:uppercase;">${escapeHtml(cat.name)}</div>
+              <div style="font-size:0.78rem; color:var(--color-text-secondary);">${price.toFixed(0)}${getCurrencySymbol()} / ден • Активни: <strong>${activeCount}</strong></div>
+            </div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" onclick="addEditRentalPiece('${catKey}')">+ Додади</button>
+        </div>
+        <div class="nr-edit-pieces-list">${piecesHtml}</div>
+      </div>
+    `;
+  }).join('');
+}
+
+// Генерира HTML за поединечните мали инпут полиња (картичка/коментар) под редот на дадена категорија
+// Пример: ако се избрани 3 скии, се прикажуваат 3 полиња (#1, #2, #3) веднаш под редот за СКИИ
+function buildGearPieceInputsHtml(catKey, qty) {
+  if (!qty || qty <= 0) return '';
+  if (!newRentalState.pieceNotesByCategory) newRentalState.pieceNotesByCategory = {};
+  if (!Array.isArray(newRentalState.pieceNotesByCategory[catKey])) {
+    newRentalState.pieceNotesByCategory[catKey] = [];
+  }
+  const notesArr = newRentalState.pieceNotesByCategory[catKey];
+  while (notesArr.length < qty) notesArr.push('');
+
+  let html = '';
+  for (let idx = 0; idx < qty; idx++) {
+    const val = notesArr[idx] || '';
+    html += `
+      <div class="nr-piece-note-wrap">
+        <span class="nr-piece-note-index">#${idx + 1}</span>
+        <input type="text"
+          class="nr-piece-note-input"
+          id="nr-piece-note-${catKey}-${idx}"
+          value="${escapeHtml(val)}"
+          placeholder="Картичка"
+          oninput="setRentalPieceNote('${catKey}', ${idx}, this.value)">
+      </div>
+    `;
+  }
+  return html;
+}
+
+// Ажурира вредност на коментар/картичка за конкретно парче опрема во состојбата на модалот
+function setRentalPieceNote(catKey, pieceIdx, value) {
+  if (!newRentalState.pieceNotesByCategory) newRentalState.pieceNotesByCategory = {};
+  if (!Array.isArray(newRentalState.pieceNotesByCategory[catKey])) {
+    newRentalState.pieceNotesByCategory[catKey] = [];
+  }
+  newRentalState.pieceNotesByCategory[catKey][pieceIdx] = value;
+}
+
+// Ги исцртува сите редови за избор на опрема (#nr-gear-rows) по редоследот од CATEGORIES,
+// заедно со динамичките инпут полиња под секој ред за внесените количини
 function renderRentalGearRows() {
+  if (newRentalState.editingRentalId) {
+    renderEditGearRows();
+    return;
+  }
   const container = document.getElementById('nr-gear-rows');
   if (!container) return;
 
@@ -1704,21 +2122,25 @@ function renderRentalGearRows() {
     const returnedHint = isEdit && minQty > 0
       ? ` <span style="color:var(--success); font-weight:600;">(Вратено: ${minQty})</span>`
       : (isEdit && qty === 0 ? ` <span style="color:var(--success); font-weight:600;">(Ќе се означи вратено)</span>` : '');
+    const piecesHtml = buildGearPieceInputsHtml(catKey, qty);
 
     return `
-      <div class="nr-gear-row ${qty > 0 ? 'active' : ''}" id="nr-gear-row-${catKey}">
-        <div style="display:flex; align-items:center; gap:8px; min-width:0;">
-          <span class="chip-emoji">${cat.icon}</span>
-          <div style="min-width:0;">
-            <div style="font-weight:700; font-size:0.95rem; text-transform:uppercase;">${escapeHtml(cat.name)}</div>
-            <div id="nr-gear-sub-${catKey}" style="font-size:0.78rem; color:var(--color-text-secondary);">${price.toFixed(0)}${getCurrencySymbol()} / ден${returnedHint}</div>
+      <div class="nr-gear-group">
+        <div class="nr-gear-row ${qty > 0 ? 'active' : ''}" id="nr-gear-row-${catKey}">
+          <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+            <span class="chip-emoji">${cat.icon}</span>
+            <div style="min-width:0;">
+              <div style="font-weight:700; font-size:0.95rem; text-transform:uppercase;">${escapeHtml(cat.name)}</div>
+              <div id="nr-gear-sub-${catKey}" style="font-size:0.78rem; color:var(--color-text-secondary);">${price.toFixed(0)}${getCurrencySymbol()} / ден${returnedHint}</div>
+            </div>
+          </div>
+          <div style="display:flex; align-items:center; gap:0.5rem; flex-shrink:0;">
+            <button type="button" class="btn btn-secondary" style="min-width:44px; min-height:44px; font-size:1.35rem; font-weight:700; padding:0;" onclick="changeRentalCategoryQty('${catKey}', -1)">−</button>
+            <input type="number" id="nr-qty-${catKey}" min="${minQty}" value="${qty}" inputmode="numeric" onchange="setRentalCategoryQty('${catKey}', this.value)" style="width:64px; text-align:center; font-size:1.2rem; font-weight:800; padding:0.35rem;">
+            <button type="button" class="btn btn-primary" style="min-width:44px; min-height:44px; font-size:1.35rem; font-weight:700; padding:0;" onclick="changeRentalCategoryQty('${catKey}', 1)">+</button>
           </div>
         </div>
-        <div style="display:flex; align-items:center; gap:0.5rem; flex-shrink:0;">
-          <button type="button" class="btn btn-secondary" style="min-width:44px; min-height:44px; font-size:1.35rem; font-weight:700; padding:0;" onclick="changeRentalCategoryQty('${catKey}', -1)">−</button>
-          <input type="number" id="nr-qty-${catKey}" min="${minQty}" value="${qty}" inputmode="numeric" onchange="setRentalCategoryQty('${catKey}', this.value)" style="width:64px; text-align:center; font-size:1.2rem; font-weight:800; padding:0.35rem;">
-          <button type="button" class="btn btn-primary" style="min-width:44px; min-height:44px; font-size:1.35rem; font-weight:700; padding:0;" onclick="changeRentalCategoryQty('${catKey}', 1)">+</button>
-        </div>
+        <div class="nr-gear-pieces-list" id="nr-gear-pieces-${catKey}" style="display:${qty > 0 ? 'grid' : 'none'};">${piecesHtml}</div>
       </div>
     `;
   }).join('');
@@ -1729,6 +2151,7 @@ function changeRentalCategoryQty(catKey, delta) {
   setRentalCategoryQty(catKey, current + delta);
 }
 
+// Ја менува количината за категорија, ги зачувува претходно внесените коментари/картички и ги ажурира полињата под редот
 function setRentalCategoryQty(catKey, rawVal) {
   const isEdit = Boolean(newRentalState.editingRentalId);
   const minQty = isEdit ? (newRentalState.minQuantities?.[catKey] || 0) : 0;
@@ -1750,6 +2173,14 @@ function setRentalCategoryQty(catKey, rawVal) {
   if (input) input.value = parsed;
   const row = document.getElementById(`nr-gear-row-${catKey}`);
   if (row) row.classList.toggle('active', parsed > 0);
+
+  // Динамичко ажурирање на полињата за картичка/коментар под редот без губење на веќе внесениот текст
+  const piecesContainer = document.getElementById(`nr-gear-pieces-${catKey}`);
+  if (piecesContainer) {
+    piecesContainer.innerHTML = buildGearPieceInputsHtml(catKey, parsed);
+    piecesContainer.style.display = parsed > 0 ? 'grid' : 'none';
+  }
+
   if (isEdit) {
     const subEl = document.getElementById(`nr-gear-sub-${catKey}`);
     if (subEl) {
@@ -1788,7 +2219,7 @@ function searchRentalClients() {
       <div style="padding: 0.5rem; cursor:pointer; border-bottom: 1px solid var(--surface-border); display:flex; justify-content:space-between; align-items:center;"
            onclick="selectRentalClient('${c.id}')">
         <div>
-          <strong>${c.firstName} ${c.lastName}</strong> <span style="font-size:0.8rem;">(${c.phone})</span>
+          <strong>${escapeHtml(c.firstName)} ${escapeHtml(c.lastName)}</strong> ${c.phone ? `<span style="font-size:0.8rem;">(${escapeHtml(c.phone)})</span>` : ''}
         </div>
         ${c.cardNumber ? `<span class="badge badge-primary">💳 ${c.cardNumber}</span>` : ''}
       </div>
@@ -1806,7 +2237,9 @@ function selectRentalClient(clientId) {
   document.getElementById('nr-client-search').value = '';
 
   document.getElementById('nr-sel-name').textContent = `${client.firstName} ${client.lastName}`;
-  document.getElementById('nr-sel-details').textContent = `📞 ${client.phone} ${client.cardNumber ? '| 💳 ' + client.cardNumber : ''}`;
+  const phoneText = client.phone ? `📞 ${client.phone}` : '';
+  const cardText = client.cardNumber ? `${phoneText ? ' | ' : ''}💳 ${client.cardNumber}` : '';
+  document.getElementById('nr-sel-details').textContent = `${phoneText}${cardText}`;
   document.getElementById('nr-selected-client-box').style.display = 'flex';
 }
 
@@ -1820,14 +2253,15 @@ function toggleInlineNewClient(forceOpen = false) {
   form.style.display = (forceOpen || form.style.display !== 'block') ? 'block' : 'none';
 }
 
+// Брзо зачувување на нов клиент директно од модалот за изнајмување (телефонот не е задолжителен)
 function saveInlineNewClient() {
   const fname = document.getElementById('nr-new-fname').value.trim();
   const lname = document.getElementById('nr-new-lname').value.trim();
   const phone = document.getElementById('nr-new-phone').value.trim();
   const card = document.getElementById('nr-new-card').value.trim();
 
-  if (!fname || !phone) {
-    showToast('Внесете Име и Телефон за клиентот!', 'error');
+  if (!fname) {
+    showToast('Внесете Име за клиентот!', 'error');
     return;
   }
 
@@ -1849,6 +2283,7 @@ function saveInlineNewClient() {
 }
 
 
+// Поставување на очекуваното враќање за ДЕНЕС (во времето на затворање, или утре ако веќе поминало)
 function setRentalExpectedPreset(preset) {
   const now = new Date();
   const target = new Date();
@@ -1857,18 +2292,37 @@ function setRentalExpectedPreset(preset) {
   if (preset === 'today') {
     target.setHours(parseInt(ch), parseInt(cm), 0, 0);
     if (target < now) target.setDate(target.getDate() + 1);
-  } else if (preset === '+1') {
-    target.setDate(now.getDate() + 1);
-    target.setHours(parseInt(ch), parseInt(cm), 0, 0);
-  } else if (preset === '+2') {
-    target.setDate(now.getDate() + 2);
-    target.setHours(parseInt(ch), parseInt(cm), 0, 0);
-  } else if (preset === '+7') {
-    target.setDate(now.getDate() + 7);
-    target.setHours(parseInt(ch), parseInt(cm), 0, 0);
   }
 
   document.getElementById('nr-expected-time').value = toDatetimeLocal(target);
+  calculateRentalPrice();
+}
+
+// Зголемува или намалува очекуваниот датум на враќање за +-1 ден преку копчињата + и -
+function adjustRentalExpectedDays(deltaDays) {
+  const expInput = document.getElementById('nr-expected-time');
+  const startInput = document.getElementById('nr-start-time');
+  const [ch, cm] = (db.settings.closingTime || '17:00').split(':');
+
+  let baseDate = expInput && expInput.value ? new Date(expInput.value) : null;
+  if (!baseDate || isNaN(baseDate.getTime())) {
+    baseDate = startInput && startInput.value ? new Date(startInput.value) : new Date();
+    baseDate.setHours(parseInt(ch), parseInt(cm), 0, 0);
+  }
+
+  baseDate.setDate(baseDate.getDate() + deltaDays);
+
+  // Не дозволува очекуваниот датум да оди пред времето на почеток на изнајмувањето
+  if (startInput && startInput.value) {
+    const startDate = new Date(startInput.value);
+    if (!isNaN(startDate.getTime()) && baseDate < startDate) {
+      baseDate = new Date(startDate);
+      baseDate.setHours(parseInt(ch), parseInt(cm), 0, 0);
+      if (baseDate < startDate) baseDate.setDate(baseDate.getDate() + 1);
+    }
+  }
+
+  if (expInput) expInput.value = toDatetimeLocal(baseDate);
   calculateRentalPrice();
 }
 
@@ -1896,6 +2350,8 @@ function togglePaymentMethodSelect() {
   document.getElementById('nr-pay-method-group').style.display = status === 'paid' ? 'block' : 'none';
 }
 
+// Зачувување на измените на постоечко изнајмување: ги ажурира количините, картичките/коментарите по парче (pieceNotes),
+// залихата (rentedQty), статусот на ставката (0 = вратено) и прирачно изменетата цена
 function saveEditedRental() {
   const rental = db.rentals.find(r => r.id === newRentalState.editingRentalId);
   if (!rental) return;
@@ -1906,7 +2362,6 @@ function saveEditedRental() {
   const totalAmount = !isNaN(parsedAmount) ? Math.max(0, parsedAmount) : (rental.totalAmount || 0);
   const isPaid = document.getElementById('nr-pay-status').value === 'paid';
   const paymentMethod = isPaid ? document.getElementById('nr-pay-method').value : null;
-  const rentalCard = document.getElementById('nr-rental-card').value.trim();
   const notes = document.getElementById('nr-notes').value.trim();
   const now = Date.now();
 
@@ -1917,61 +2372,62 @@ function saveEditedRental() {
     byCat[item.category].push(item);
   });
 
-  for (const [catKey, itemsForCat] of Object.entries(byCat)) {
-    const newQty = Math.max(0, parseInt(newRentalState.selectedQuantities?.[catKey], 10) || 0);
+  for (const [catKey, pieces] of Object.entries(newRentalState.editPiecesByCategory || {})) {
+    const itemsForCat = byCat[catKey] || [];
     const oldQty = itemsForCat.reduce((sum, i) => sum + (i.quantity || 1), 0);
-    const alreadyReturned = itemsForCat.reduce((sum, i) => sum + (i.returned ? (i.quantity || 1) : (i.returnedQuantity || 0)), 0);
+    const oldAlreadyReturned = itemsForCat.reduce((sum, i) => sum + (i.returned ? (i.quantity || 1) : (i.returnedQuantity || 0)), 0);
+    const oldActiveCount = Math.max(0, oldQty - oldAlreadyReturned);
+
+    const returnedPieces = (pieces || []).filter(p => p.returned);
+    const activePieces = (pieces || []).filter(p => !p.returned);
+    const returnedNotes = returnedPieces.map(p => (typeof p.note === 'string' ? p.note.trim() : ''));
+    const activeNotes = activePieces.map(p => (typeof p.note === 'string' ? p.note.trim() : ''));
+
+    const newTotalQty = returnedPieces.length + activePieces.length;
+    if (newTotalQty === 0) continue;
+
+    const newReturnedQty = returnedPieces.length;
+    const newActiveCount = activePieces.length;
+    const newlyAddedCount = activePieces.filter(p => p.isNew).length;
+    const deltaRented = newActiveCount - oldActiveCount;
     const eq = db.equipment.find(e => e.category === catKey);
 
-    if (newQty === 0) {
-      const remainingToReturn = Math.max(0, oldQty - alreadyReturned);
-      itemsForCat.forEach(i => {
-        const q = i.quantity || 1;
-        i.returnedQuantity = q;
-        i.returned = true;
-        i.returnedAt = i.returnedAt || now;
+    // За да остане конзистентно со картичките, табелата и Return модалот, вратените парчиња одат први, а активните по нив
+    const orderedNotes = [...returnedNotes, ...activeNotes];
+
+    if (itemsForCat.length === 0) {
+      // Новододадена категорија преку брзите чипови (+ 🛷, + ⛷️...) во режим Измени изнајмување
+      if (!Array.isArray(rental.items)) rental.items = [];
+      rental.items.push({
+        category: catKey,
+        quantity: newTotalQty,
+        returnedQuantity: newReturnedQty,
+        dailyRate: getCategoryPrice(catKey),
+        returned: newActiveCount === 0,
+        returnedAt: newActiveCount === 0 ? now : null,
+        pieceNotes: orderedNotes
       });
-      if (eq) {
-        eq.rentedQty = Math.max(0, (eq.rentedQty || 0) - remainingToReturn);
-        if (eq.rentedQty === 0) eq.status = 'available';
-      }
-      continue;
-    }
-
-    const safeNewQty = Math.max(alreadyReturned, newQty);
-    const delta = safeNewQty - oldQty;
-
-    if (itemsForCat.length === 1) {
+    } else if (itemsForCat.length === 1) {
       const item = itemsForCat[0];
-      item.quantity = safeNewQty;
-      if (alreadyReturned >= safeNewQty) {
-        item.returnedQuantity = safeNewQty;
-        item.returned = true;
-        item.returnedAt = item.returnedAt || now;
-      } else {
-        item.returned = false;
-        item.returnedAt = null;
-      }
+      item.quantity = newTotalQty;
+      item.returnedQuantity = newReturnedQty;
+      item.returned = newActiveCount === 0;
+      item.returnedAt = item.returned ? (item.returnedAt || now) : null;
+      item.pieceNotes = orderedNotes;
     } else {
-      // Multi-row legacy fallback: adjust the primary item by delta
-      const targetItem = itemsForCat.find(i => !i.returned) || itemsForCat[0];
-      const baseQty = targetItem.quantity || 1;
-      const baseReturned = targetItem.returned ? baseQty : (targetItem.returnedQuantity || 0);
-      const updatedTargetQty = Math.max(baseReturned, baseQty + delta);
-      targetItem.quantity = updatedTargetQty;
-      if (baseReturned >= updatedTargetQty) {
-        targetItem.returnedQuantity = updatedTargetQty;
-        targetItem.returned = true;
-        targetItem.returnedAt = targetItem.returnedAt || now;
-      } else {
-        targetItem.returned = false;
-        targetItem.returnedAt = null;
-      }
+      // Multi-row legacy fallback: консолидирај ги бројачите на првата ставка
+      const primary = itemsForCat[0];
+      primary.quantity = newTotalQty;
+      primary.returnedQuantity = newReturnedQty;
+      primary.returned = newActiveCount === 0;
+      primary.returnedAt = primary.returned ? (primary.returnedAt || now) : null;
+      primary.pieceNotes = orderedNotes;
+      rental.items = (rental.items || []).filter(i => i.category !== catKey || i === primary);
     }
 
     if (eq) {
-      eq.rentedQty = Math.max(0, (eq.rentedQty || 0) + delta);
-      eq.timesRentedCount = Math.max(0, (eq.timesRentedCount || 0) + delta);
+      eq.rentedQty = Math.max(0, (eq.rentedQty || 0) + deltaRented);
+      eq.timesRentedCount = Math.max(0, (eq.timesRentedCount || 0) + newlyAddedCount);
       if (eq.rentedQty === 0) eq.status = 'available';
     }
   }
@@ -1981,7 +2437,6 @@ function saveEditedRental() {
   rental.status = allReturned ? 'completed' : (anyReturned ? 'partially_returned' : 'active');
   rental.actualReturnTime = allReturned ? (rental.actualReturnTime || now) : null;
 
-  rental.rentalCard = rentalCard;
   if (!isNaN(startTime)) rental.startTime = startTime;
   if (!isNaN(expectedTime)) rental.expectedReturnTime = expectedTime;
   rental.totalAmount = totalAmount;
@@ -1999,12 +2454,13 @@ function saveEditedRental() {
   if (typeof renderPaymentsTable === 'function') renderPaymentsTable();
   showToast(
     allReturned
-      ? `Изнајмувањето #${rental.rentalNumber} е ажурирано и означено како вратено!`
-      : `Изнајмувањето #${rental.rentalNumber} е успешно ажурирано!`,
+      ? `Изнајмувањето ${formatRentalCode(rental)} е ажурирано и означено како вратено!`
+      : `Изнајмувањето ${formatRentalCode(rental)} е успешно ажурирано!`,
     'success'
   );
 }
 
+// Зачувување на НОВО изнајмување заедно со поединечните картички/коментари (pieceNotes) по парче опрема
 function confirmSaveNewRental() {
   if (newRentalState.editingRentalId) {
     saveEditedRental();
@@ -2026,10 +2482,9 @@ function confirmSaveNewRental() {
   const totalAmount = parseFloat(document.getElementById('nr-total-amount').value) || 0;
   const isPaid = document.getElementById('nr-pay-status').value === 'paid';
   const paymentMethod = isPaid ? document.getElementById('nr-pay-method').value : null;
-  const rentalCard = document.getElementById('nr-rental-card').value.trim();
   const notes = document.getElementById('nr-notes').value.trim();
 
-  const rentalNum = (db.rentals.length > 0 ? Math.max(...db.rentals.map(r => r.rentalNumber || 1000)) + 1 : 1001);
+  const rentalNum = getNextDailyRentalNumber(startTime);
   const rentalId = 'r_' + Date.now();
 
   const newRental = {
@@ -2042,7 +2497,7 @@ function confirmSaveNewRental() {
       phone: client.phone,
       cardNumber: client.cardNumber
     },
-    rentalCard: rentalCard,
+    rentalCard: '',
     startTime: startTime,
     expectedReturnTime: expectedTime,
     actualReturnTime: null,
@@ -2052,14 +2507,19 @@ function confirmSaveNewRental() {
     paidAt: isPaid ? Date.now() : null,
     paymentMethod: paymentMethod,
     notes: notes,
-    items: selectedEntries.map(([catKey, qty]) => ({
-      category: catKey,
-      quantity: qty,
-      returnedQuantity: 0,
-      dailyRate: getCategoryPrice(catKey),
-      returned: false,
-      returnedAt: null
-    }))
+    items: selectedEntries.map(([catKey, qty]) => {
+      const rawNotes = newRentalState.pieceNotesByCategory?.[catKey] || [];
+      const pieceNotes = Array.from({ length: qty }, (_, idx) => (typeof rawNotes[idx] === 'string' ? rawNotes[idx].trim() : ''));
+      return {
+        category: catKey,
+        quantity: qty,
+        returnedQuantity: 0,
+        dailyRate: getCategoryPrice(catKey),
+        returned: false,
+        returnedAt: null,
+        pieceNotes
+      };
+    })
   };
 
   newRental.items.forEach(i => {
@@ -2076,7 +2536,7 @@ function confirmSaveNewRental() {
   renderDashboard();
   renderRentalsTable();
   renderEquipmentTable();
-  showToast(`Изнајмувањето #${rentalNum} е успешно креирано!`, 'success');
+  showToast(`Изнајмувањето ${formatRentalCode(newRental)} е успешно креирано!`, 'success');
 }
 
 // ==========================================
@@ -2089,7 +2549,7 @@ function openReturnModal(rentalId) {
   document.getElementById('ret-rental-id').value = rental.id;
   document.getElementById('ret-client-name').innerHTML = `
     <div style="display:flex; align-items:center; justify-content:space-between; gap:0.5rem; flex-wrap:wrap;">
-      <span>${escapeHtml(rental.clientSnapshot.firstName)} ${escapeHtml(rental.clientSnapshot.lastName)} (#${rental.rentalNumber})</span>
+      <span>${escapeHtml(rental.clientSnapshot.firstName)} ${escapeHtml(rental.clientSnapshot.lastName)} (${escapeHtml(formatRentalCode(rental))})</span>
       ${rental.rentalCard ? `<span class="badge badge-primary">🏷️ ${escapeHtml(rental.rentalCard)}</span>` : ''}
     </div>
   `;
@@ -2109,10 +2569,16 @@ function openReturnModal(rentalId) {
     const rows = [];
     for (let pieceNum = 1; pieceNum <= totalQty; pieceNum++) {
       const pieceLabel = totalQty > 1 ? `${catTitle} #${pieceNum}` : catTitle;
+      // Прикажува поединечна картичка/коментар (ако е внесена) покрај соодветното парче опрема во модалот за враќање
+      const pieceNote = Array.isArray(item.pieceNotes) && typeof item.pieceNotes[pieceNum - 1] === 'string'
+        ? item.pieceNotes[pieceNum - 1].trim()
+        : '';
+      const pieceNoteHtml = pieceNote ? `<span class="gear-piece-note-tag">🏷️ ${escapeHtml(pieceNote)}</span>` : '';
+
       if (pieceNum <= returnedQty) {
         rows.push(`
           <div style="background-color: var(--surface); border: 1px solid var(--surface-border); border-radius: var(--radius-sm); padding: 0.45rem 0.55rem; opacity: 0.55; display:flex; justify-content:space-between; align-items:center; font-size:0.82rem;">
-            <span style="display:inline-flex; align-items:center; gap:6px;"><span class="chip-emoji">${icon}</span> <s>${escapeHtml(pieceLabel)}</s></span>
+            <span style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap;"><span class="chip-emoji">${icon}</span> <s>${escapeHtml(pieceLabel)}</s> ${pieceNoteHtml}</span>
             <span class="badge badge-success">Вратено</span>
           </div>
         `);
@@ -2121,7 +2587,7 @@ function openReturnModal(rentalId) {
           <label style="background-color: var(--surface); border: 1px solid var(--surface-border); border-radius: var(--radius-sm); padding: 0.55rem 0.65rem; display:flex; align-items:center; justify-content:space-between; cursor:pointer;">
             <div style="display:flex; align-items:center; gap: 0.65rem; font-size:0.9rem;">
               <input type="checkbox" class="ret-item-check" data-idx="${idx}">
-              <span style="display:inline-flex; align-items:center; gap:6px;"><span class="chip-emoji">${icon}</span> <strong>${escapeHtml(pieceLabel)}</strong></span>
+              <span style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap;"><span class="chip-emoji">${icon}</span> <strong>${escapeHtml(pieceLabel)}</strong> ${pieceNoteHtml}</span>
             </div>
             <span class="badge badge-danger">Изнајмено</span>
           </label>
@@ -2222,7 +2688,7 @@ function confirmReturnRental() {
   renderDashboard();
   renderRentalsTable();
   renderEquipmentTable();
-  showToast(`Успешно евидентирано враќање за договор #${rental.rentalNumber}!`, 'success');
+  showToast(`Успешно евидентирано враќање за договор ${formatRentalCode(rental)}!`, 'success');
 }
 
 function quickMarkPaid(rentalId) {
@@ -2238,7 +2704,7 @@ function quickMarkPaid(rentalId) {
   renderRentalsTable();
   renderPaymentsTable();
   renderDashboard();
-  showToast(`Плаќањето за договор #${rental.rentalNumber} е евидентирано (${method === 'cash' ? 'Кеш' : 'Картичка'})!`, 'success');
+  showToast(`Плаќањето за договор ${formatRentalCode(rental)} е евидентирано (${method === 'cash' ? 'Кеш' : 'Картичка'})!`, 'success');
 }
 
 // ==========================================
@@ -2311,7 +2777,7 @@ function renderPaymentsTable() {
     deskTbody.innerHTML = list.map(r => `
       <tr>
         <td>
-          <strong>#${r.rentalNumber}</strong>
+          <strong>${escapeHtml(formatRentalCode(r))}</strong>
           ${r.rentalCard ? `<div style="margin-top:2px;"><span class="badge badge-primary">🏷️ ${escapeHtml(r.rentalCard)}</span></div>` : ''}
         </td>
         <td>
@@ -2619,7 +3085,7 @@ function exportClientsCSV() {
 function exportRentalsCSV() {
   const rows = [['Р_бр', 'Име', 'Телефон', 'Почеток', 'Враќање', 'Износ', 'Платено']];
   (db.rentals || []).forEach(r => {
-    rows.push([r.rentalNumber, `${r.clientSnapshot.firstName} ${r.clientSnapshot.lastName}`, r.clientSnapshot.phone, new Date(r.startTime).toISOString(), r.actualReturnTime ? new Date(r.actualReturnTime).toISOString() : 'Активно', r.totalAmount, r.isPaid ? 'ДА' : 'НЕ']);
+    rows.push([formatRentalCode(r), `${r.clientSnapshot.firstName} ${r.clientSnapshot.lastName}`, r.clientSnapshot.phone, new Date(r.startTime).toISOString(), r.actualReturnTime ? new Date(r.actualReturnTime).toISOString() : 'Активно', r.totalAmount, r.isPaid ? 'ДА' : 'НЕ']);
   });
   exportToCSV('skirent_iznajmuvanja.csv', rows);
 }
@@ -2633,7 +3099,7 @@ function exportReportCSV() {
 
   const rows = [['Р_бр', 'Клиент', 'Телефон', 'Износ', 'Платено']];
   matched.forEach(r => {
-    rows.push([r.rentalNumber, `${r.clientSnapshot.firstName} ${r.clientSnapshot.lastName}`, r.clientSnapshot.phone, r.totalAmount, r.isPaid ? 'Платено' : 'Ненаплатено']);
+    rows.push([formatRentalCode(r), `${r.clientSnapshot.firstName} ${r.clientSnapshot.lastName}`, r.clientSnapshot.phone, r.totalAmount, r.isPaid ? 'Платено' : 'Ненаплатено']);
   });
   exportToCSV(`izvestaj_${fromStr}_${toStr}.csv`, rows);
 }

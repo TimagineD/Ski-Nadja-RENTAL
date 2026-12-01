@@ -27,7 +27,7 @@
   --color-text-secondary: #6e6e73;
   --color-text-tertiary: #86868b;
 
-  --color-border: rgba(0, 0, 0, 0.08);
+  --color-border: rgba(0, 0, 0, 0.125);
   --color-border-hover: rgba(0, 0, 0, 0.15);
 
   /* 3. Semantic Accents */
@@ -884,6 +884,14 @@ select.form-select {
   flex-shrink: 0;
 }
 
+/* Група за категорија на опрема во модалот Ново/Измени изнајмување:
+   Го спојува редот со + / - бројач и динамичките инпут полиња за картичка/коментар по парче под него */
+.nr-gear-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
 .nr-gear-row {
   display: flex;
   align-items: center;
@@ -899,6 +907,176 @@ select.form-select {
 .nr-gear-row.active {
   border-color: var(--color-blue);
   background: var(--primary-light);
+}
+
+/* Контејнер за поединечните полиња (картичка/коментар) под nr-gear-row — по едно поле за секое додадено парче */
+.nr-gear-pieces-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 0.35rem;
+  padding: 0 0.35rem 0.25rem;
+}
+
+.nr-piece-note-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: 4px 8px;
+}
+
+.nr-piece-note-index {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.nr-piece-note-input {
+  width: 100%;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--color-text);
+  font-size: 1rem;
+  font-weight: 600;
+  outline: none;
+  padding: 2px 0;
+}
+
+.nr-piece-note-input::placeholder {
+  color: var(--color-text-tertiary);
+  font-weight: 400;
+}
+
+/* Компактен таг за број на картичка / коментар прикажан веднаш десно од опремата во табелата и картичките */
+.gear-piece-note-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 1rem;
+  font-weight: 700;
+  background-color: var(--primary-light);
+  color: var(--primary);
+  white-space: nowrap;
+  line-height: 1.25;
+}
+
+/* Редови за поединечни парчиња во модалот Измени изнајмување (вратени, активни со Врати копче, новододадени) */
+.nr-edit-pieces-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0 0.25rem 0.25rem;
+}
+
+.nr-edit-piece-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+}
+
+.nr-edit-piece-row.is-returned {
+  opacity: 0.55;
+  background: var(--color-surface-secondary);
+}
+
+.nr-edit-piece-returned {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+/* Брзи чипови (+ и емоџи) за додавање на било која категорија опрема во Измени изнајмување */
+.nr-edit-add-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.nr-edit-add-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 5px 10px;
+  min-height: 36px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 0.9rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: var(--transition);
+}
+
+.nr-edit-add-chip:hover {
+  border-color: var(--color-blue);
+  background: var(--primary-light);
+  color: var(--primary);
+}
+
+.nr-edit-add-chip-emoji {
+  font-size: 1.25rem;
+  line-height: 1;
+}
+
+/* Визуелно истакнување на полето за цена кога во Измени изнајмување има додадена/вратена опрема */
+.nr-price-needs-check {
+  border-color: var(--warning) !important;
+  box-shadow: 0 0 0 3px var(--warning-bg);
+}
+
+.nr-edit-price-helper {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.35rem;
+  font-size: 0.75rem;
+  color: var(--color-text-secondary);
+}
+
+.nr-edit-price-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-secondary);
+  color: var(--color-text);
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: var(--transition);
+}
+
+.nr-edit-price-pill:hover {
+  border-color: var(--color-blue);
+  background: var(--primary-light);
+  color: var(--primary);
+}
+
+/* Пречкртан изглед на тагот кога соодветното парче опрема е вратено (на картички и во десктоп табела) */
+.gear-piece-note-tag.returned,
+.rental-item-row.item-returned .gear-piece-note-tag {
+  text-decoration: line-through;
+  background-color: var(--success-bg);
+  color: var(--success);
 }
 
 /* Badges & Dots */
@@ -945,16 +1123,20 @@ select.form-select {
   background-color: var(--success-bg);
   color: var(--success);
   border: 1px solid rgba(52, 199, 89, 0.25);
+  font-size: 1rem;
 }
 
 .rental-table-item-returned .rental-item-label {
   text-decoration: line-through;
+
 }
 
 .rental-table-item-rented {
   background-color: var(--danger-bg);
   color: var(--danger);
   border: 1px solid rgba(255, 59, 48, 0.25);
+  font-size: 1rem;
+
 }
 
 /* Live Active Rentals Grid */
@@ -1022,20 +1204,37 @@ select.form-select {
   margin-top: 2px;
 }
 
+/* Тајмер ред во мобилните/Табла картички:
+   Лево го прикажува поминатото време (⏱ 2ч 05м), а десно (right-aligned) датумот на очекувано враќање */
 .rental-timer {
-  font-size: 1.1rem;
+  font-size: 1.05rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
   color: var(--color-blue);
   white-space: nowrap;
   margin: var(--space-2) 0;
 }
 
+.rental-expected-date {
+  margin-left: auto;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
 .rental-card.overdue .rental-timer,
 #rentals-mobile-list .data-card.overdue .rental-timer {
+  color: var(--color-red);
+}
+
+.rental-card.overdue .rental-expected-date,
+#rentals-mobile-list .data-card.overdue .rental-expected-date {
   color: var(--color-red);
 }
 
@@ -1193,13 +1392,21 @@ select.form-select {
     background-color: color-mix(in srgb, var(--color-blue) 4%, var(--color-surface));
   }
 
+  /* Компактен распоред на 8-колонската десктоп табела во ИЗНАЈМУВАЊА:
+     Намален хоризонтален padding, top-aligned содржина во редовите и white-space: nowrap без непотребен wrap */
   #view-rentals th,
   #view-rentals td {
-    padding: 11px 12px;
+    padding: 9px 8px;
+  }
+
+  #view-rentals td {
+    vertical-align: top;
   }
 
   #view-rentals th:nth-child(1),
   #view-rentals td:nth-child(1),
+  #view-rentals th:nth-child(2),
+  #view-rentals td:nth-child(2),
   #view-rentals th:nth-child(5),
   #view-rentals td:nth-child(5),
   #view-rentals th:nth-child(6),
@@ -1212,10 +1419,6 @@ select.form-select {
     white-space: nowrap;
   }
 
-  #view-rentals td:nth-child(2) {
-    white-space: nowrap;
-  }
-
   .rentals-col-gear {
     width: 1%;
     white-space: nowrap;
@@ -1225,12 +1428,53 @@ select.form-select {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
+    gap: 5px;
+  }
+
+  /* Ред во колоната Изнајмена опрема: лево беџ за опремата, десно од него тагови за картичка/коментар */
+  .rentals-gear-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+
+  .rentals-piece-notes-inline {
+    display: inline-flex;
+    align-items: center;
     gap: 4px;
+    flex-wrap: nowrap;
+  }
+
+  /* Приказ на колоната ИЗНАЈМЕНО во 3 реда: датум, час и поминато време */
+  .rentals-start-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    line-height: 1.25;
+    white-space: nowrap;
+  }
+
+  .rentals-start-date {
+    font-weight: 600;
+    color: var(--color-text);
+  }
+
+  .rentals-start-time {
+    font-size: 0.78rem;
+    color: var(--color-text-secondary);
+  }
+
+  .rentals-start-elapsed {
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--color-blue);
+    font-variant-numeric: tabular-nums;
   }
 
   .rentals-col-notes {
-    min-width: 140px;
-    max-width: 280px;
+    min-width: 110px;
+    max-width: 220px;
     white-space: normal;
     word-break: break-word;
   }
