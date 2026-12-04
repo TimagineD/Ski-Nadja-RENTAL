@@ -3067,6 +3067,13 @@ function exportToCSV(filename, rows) {
   }
 }
 
+// Генерира локален timestamp за имиња на извезени CSV датотеки (YYYY-MM-DD_HH-MM-SS)
+function getExportFileTimestamp() {
+  const now = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
+}
+
 function exportEquipmentCSV() {
   const rows = [['Категорија', 'Вкупно', 'Изнајмени', 'Достапни', 'Цена_по_ден', 'Вклучено']];
   (db.equipment || []).forEach(e => {
@@ -3075,13 +3082,13 @@ function exportEquipmentCSV() {
     const avail = Math.max(0, total - rented);
     rows.push([CATEGORIES[e.category]?.name || e.category, total, rented, avail, e.pricePerDay, e.enabled ? 'ДА' : 'НЕ']);
   });
-  exportToCSV('skirent_oprema.csv', rows);
+  exportToCSV(`skirent_oprema_${getExportFileTimestamp()}.csv`, rows);
 }
 
 function exportClientsCSV() {
   const rows = [['Име', 'Презиме', 'Телефон', 'Број_картичка']];
   (db.clients || []).forEach(c => rows.push([c.firstName, c.lastName, c.phone, c.cardNumber || '']));
-  exportToCSV('skirent_klienti.csv', rows);
+  exportToCSV(`skirent_klienti_${getExportFileTimestamp()}.csv`, rows);
 }
 
 function exportRentalsCSV() {
@@ -3089,7 +3096,7 @@ function exportRentalsCSV() {
   (db.rentals || []).forEach(r => {
     rows.push([formatRentalCode(r), `${r.clientSnapshot.firstName} ${r.clientSnapshot.lastName}`, r.clientSnapshot.phone, new Date(r.startTime).toISOString(), r.actualReturnTime ? new Date(r.actualReturnTime).toISOString() : 'Активно', r.totalAmount, r.isPaid ? 'ДА' : 'НЕ']);
   });
-  exportToCSV('skirent_iznajmuvanja.csv', rows);
+  exportToCSV(`skirent_iznajmuvanja_${getExportFileTimestamp()}.csv`, rows);
 }
 
 function exportReportCSV() {
