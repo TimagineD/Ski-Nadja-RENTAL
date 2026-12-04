@@ -1738,10 +1738,10 @@ function openNewRentalModal() {
   const now = new Date();
   document.getElementById('nr-start-time').value = toDatetimeLocal(now);
 
-  const closing = new Date();
+  const closing = new Date(now);
   const [ch, cm] = (db.settings.closingTime || '17:00').split(':');
   closing.setHours(parseInt(ch), parseInt(cm), 0, 0);
-  if (closing < now) closing.setDate(closing.getDate() + 1);
+  // Очекуваниот датум на враќање секогаш започнува од истиот ден кога е изнајмено
   document.getElementById('nr-expected-time').value = toDatetimeLocal(closing);
 
   renderRentalGearRows();
@@ -2283,15 +2283,14 @@ function saveInlineNewClient() {
 }
 
 
-// Поставување на очекуваното враќање за ДЕНЕС (во времето на затворање, или утре ако веќе поминало)
+// Поставување на очекуваното враќање за ДЕНЕС (истиот датум кога се издава опремата)
 function setRentalExpectedPreset(preset) {
-  const now = new Date();
-  const target = new Date();
+  const startVal = document.getElementById('nr-start-time')?.value;
+  const target = startVal ? new Date(startVal) : new Date();
   const [ch, cm] = (db.settings.closingTime || '17:00').split(':');
 
   if (preset === 'today') {
     target.setHours(parseInt(ch), parseInt(cm), 0, 0);
-    if (target < now) target.setDate(target.getDate() + 1);
   }
 
   document.getElementById('nr-expected-time').value = toDatetimeLocal(target);
@@ -2312,13 +2311,16 @@ function adjustRentalExpectedDays(deltaDays) {
 
   baseDate.setDate(baseDate.getDate() + deltaDays);
 
-  // Не дозволува очекуваниот датум да оди пред времето на почеток на изнајмувањето
+  // Не дозволува очекуваниот датум да оди пред денот на почеток на изнајмувањето
   if (startInput && startInput.value) {
     const startDate = new Date(startInput.value);
-    if (!isNaN(startDate.getTime()) && baseDate < startDate) {
-      baseDate = new Date(startDate);
-      baseDate.setHours(parseInt(ch), parseInt(cm), 0, 0);
-      if (baseDate < startDate) baseDate.setDate(baseDate.getDate() + 1);
+    if (!isNaN(startDate.getTime())) {
+      const baseDay = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate());
+      const startDay = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate());
+      if (baseDay < startDay) {
+        baseDate = new Date(startDate);
+        baseDate.setHours(parseInt(ch), parseInt(cm), 0, 0);
+      }
     }
   }
 
