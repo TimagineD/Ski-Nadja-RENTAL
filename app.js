@@ -134,6 +134,13 @@ function renderPieceNoteTagsHtml(notes, isReturned = false) {
     .join('');
 }
 
+// Еден заеднички форматер: многу побрзо од toLocaleDateString за секој ред посебно
+const DATE_FORMAT = new Intl.DateTimeFormat('mk-MK');
+function formatDate(date) {
+  const d = new Date(date);
+  return isNaN(d.getTime()) ? '-' : DATE_FORMAT.format(d);
+}
+
 // Враќа локален клуч за датум (YYYY-MM-DD) за дневно групирање на изнајмувањата
 function getLocalDateKey(ts) {
   const d = new Date(ts || Date.now());
@@ -227,31 +234,22 @@ function updateDemoModeBadge(mode) {
   }
 }
 
+// Кога апликацијата работи на овој компјутер, податоците секогаш се во базата на серверот.
+// Прелистувачот се користи само на статичен хостинг (демо), никогаш како тивка замена за базата.
 async function resolveStorageMode() {
   if (_storageModePromise) return _storageModePromise;
 
   _storageModePromise = (async () => {
-    const { protocol, hostname } = window.location || {};
+    const { protocol, hostname } = window.location;
     let mode = 'browser';
-
-    if (protocol !== 'file:' && !/\.github\.io$/i.test(hostname || '')) {
+    if (/^(localhost|127\.0\.0\.1)$/.test(hostname)) {
+      mode = 'server';
+    } else if (protocol !== 'file:' && !/\.github\.io$/i.test(hostname)) {
       try {
-        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-        const timer = controller ? setTimeout(() => controller.abort(), 1500) : null;
-        const res = await fetch('/api/health', {
-          cache: 'no-store',
-          signal: controller ? controller.signal : undefined
-        });
-        if (timer) clearTimeout(timer);
-        const ct = (res.headers && res.headers.get && res.headers.get('content-type')) || '';
-        if (res.ok && ct.includes('application/json')) {
-          mode = 'server';
-        }
-      } catch (_) {
-        // Static host or offline server -> fall back to browser storage
-      }
+        const res = await fetch('/api/health', { cache: 'no-store' });
+        if (res.ok && (await res.json()).app === 'ski-nadja') mode = 'server';
+      } catch (_) { /* статичен хостинг */ }
     }
-
     updateDemoModeBadge(mode);
     return mode;
   })();
@@ -277,23 +275,27 @@ function openLocalIdb() {
   });
 }
 
+// Враќа null само кога навистина нема податоци. Ако читањето не успее, фрла грешка,
+// за апликацијата да не почне од почеток и да ги презапише вистинските податоци.
 async function localBrowserGet(key) {
-  try {
-    const idb = await openLocalIdb();
-    return await new Promise((resolve, reject) => {
-      const tx = idb.transaction(STORE_NAME, 'readonly');
-      const req = tx.objectStore(STORE_NAME).get(key);
-      req.onsuccess = () => resolve(req.result ?? null);
-      req.onerror = () => reject(req.error);
-    });
-  } catch (_) {
+  let readError = null;
+  if (typeof indexedDB !== 'undefined') {
     try {
-      const raw = localStorage.getItem(`${LS_FALLBACK_KEY}:${key}`);
-      return raw ? JSON.parse(raw) : null;
-    } catch (__) {
-      return null;
+      const idb = await openLocalIdb();
+      const value = await new Promise((resolve, reject) => {
+        const req = idb.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).get(key);
+        req.onsuccess = () => resolve(req.result ?? null);
+        req.onerror = () => reject(req.error);
+      });
+      if (value) return value;
+    } catch (e) {
+      readError = e;
     }
   }
+  const raw = localStorage.getItem(`${LS_FALLBACK_KEY}:${key}`);
+  if (raw) return JSON.parse(raw);
+  if (readError) throw readError;
+  return null;
 }
 
 async function localBrowserSet(key, value) {
@@ -317,133 +319,190 @@ async function localBrowserSet(key, value) {
   }
 }
 
-async function localBrowserDelete(key) {
-  try {
-    const idb = await openLocalIdb();
-    await new Promise((resolve, reject) => {
-      const tx = idb.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).delete(key);
-      tx.oncomplete = () => resolve(true);
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch (_) {
-    // Fall through to localStorage cleanup
-  }
-  try { localStorage.removeItem(`${LS_FALLBACK_KEY}:${key}`); } catch (_) { }
-  return true;
+// ── Local server (SQLite) ──
+let savedSnapshot = SkiShared.takeSnapshot({}); // последно зачуваната верзија на секој запис
+let savedRevision = 0;
+let saveQueue = Promise.resolve();
+let savesInProgress = 0;
+let hasUnsavedChanges = false;
+let saveRetryTimer = null;
+// Им кажува на другите отворени прозорци дека има нови податоци
+const syncChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('ski-nadja') : null;
+
+async function callServer(path, body) {
+  const res = await fetch(path, body === undefined ? { cache: 'no-store' } : {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
 }
 
-async function idbGet(key) {
-  if (await resolveStorageMode() === 'browser') {
-    return localBrowserGet(key);
+function showStatusBanner(message) {
+  let banner = document.getElementById('storage-banner');
+  if (!message) {
+    if (banner) banner.remove();
+    return;
   }
-  try {
-    const res = await fetch(`/api/state/${encodeURIComponent(key)}`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.json();
-  } catch (e) {
-    console.error('[idbGet] Error:', e);
-    showToast('Грешка при читање на податоците од серверот: ' + (e.message || e), 'error');
-    return null;
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'storage-banner';
+    banner.className = 'storage-banner';
+    banner.setAttribute('role', 'alert');
+    document.body.appendChild(banner);
   }
+  banner.textContent = message;
 }
 
-async function idbSet(key, value) {
-  if (await resolveStorageMode() === 'browser') {
-    return localBrowserSet(key, value);
+// Извршува работи една по една, за две зачувувања никогаш да не се помешаат
+function enqueue(task) {
+  savesInProgress++;
+  const run = saveQueue.then(task).finally(() => { savesInProgress--; });
+  saveQueue = run.catch(() => { });
+  return run;
+}
+
+// Ги презема податоците од базата, но ги задржува измените што сè уште не се зачувани
+function applyServerState(state) {
+  const pending = SkiShared.diffState(savedSnapshot, db);
+  savedSnapshot = SkiShared.takeSnapshot(state);
+  db = state;
+  if (!pending) return;
+  for (const name of SkiShared.COLLECTIONS) {
+    const part = pending.changes[name];
+    if (!part) continue;
+    const replaced = new Set([...part.remove, ...part.upsert.map(rec => rec.id)]);
+    db[name] = [...part.upsert, ...db[name].filter(rec => !replaced.has(rec.id))];
+  }
+  if (pending.changes.settings) db.settings = pending.changes.settings;
+  Object.assign(db, pending.changes.flags);
+}
+
+async function sendChanges() {
+  const diff = SkiShared.diffState(savedSnapshot, db);
+  if (!diff) {
+    hasUnsavedChanges = false;
+    showStatusBanner(null);
+    return true;
   }
   try {
-    const res = await fetch(`/api/state/${encodeURIComponent(key)}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(value)
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const result = await callServer('/api/changes', { baseRevision: savedRevision, changes: diff.changes });
+    savedSnapshot = diff.snapshot;
+    savedRevision = result.revision;
+    hasUnsavedChanges = false;
+    showStatusBanner(null);
+    if (result.state) {
+      applyServerState(result.state);
+      syncRentedCounts();
+      renderCurrentView();
+    }
+    if (syncChannel) syncChannel.postMessage('changed');
     return true;
   } catch (e) {
-    console.error('[idbSet] Error:', e);
-    showToast('Грешка при зачувување на податоците на серверот: ' + (e.message || e), 'error');
+    console.error('[save]', e);
+    hasUnsavedChanges = true;
+    showStatusBanner('⚠️ Последните промени НЕ се зачувани. Не ја затворајте страницата. Проверете дали е отворен прозорецот „Ski Nadja Rental“ (START). Се обидувам повторно...');
+    clearTimeout(saveRetryTimer);
+    saveRetryTimer = setTimeout(() => enqueue(sendChanges), 3000);
     return false;
   }
 }
 
-async function idbDelete(key) {
-  if (await resolveStorageMode() === 'browser') {
-    return localBrowserDelete(key);
-  }
+// Ги презема промените направени во друг прозорец
+async function refreshFromServer() {
+  if (!(await sendChanges())) return;
   try {
-    const res = await fetch(`/api/state/${encodeURIComponent(key)}`, { method: 'DELETE' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return true;
+    const { revision, state } = await callServer('/api/state');
+    if (revision === savedRevision || !state) return;
+    savedRevision = revision;
+    applyServerState(state);
+    syncRentedCounts();
+    renderCurrentView();
   } catch (e) {
-    console.error('[idbDelete] Error:', e);
-    showToast('Грешка при бришење на податоците од серверот: ' + (e.message || e), 'error');
-    return false;
+    console.warn('[refresh]', e);
   }
+}
+
+function watchOtherWindows() {
+  if (syncChannel) syncChannel.onmessage = () => enqueue(refreshFromServer);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) enqueue(refreshFromServer);
+  });
+}
+
+window.addEventListener('beforeunload', (event) => {
+  if (hasUnsavedChanges || savesInProgress > 0) event.preventDefault();
+});
+
+// Старата верзија ги чуваше податоците во прелистувачот. Ги пренесува еднаш во базата.
+// Оригиналот останува во прелистувачот, ништо не се брише.
+const BROWSER_DATA_MOVED_KEY = 'ski_nadja_browser_data_moved';
+
+async function moveOldBrowserData() {
+  if (localStorage.getItem(BROWSER_DATA_MOVED_KEY)) return;
+  const found = [];
+  try {
+    found.push(await localBrowserGet(STORAGE_KEY));
+  } catch (e) {
+    console.warn('[old browser data]', e); // ќе се обиде пак при следното отворање
+    return;
+  }
+  for (const key of [`${LS_FALLBACK_KEY}:${STORAGE_KEY}`, STORAGE_KEY]) {
+    try { found.push(JSON.parse(localStorage.getItem(key))); } catch (_) { }
+  }
+  for (const state of found) {
+    if (!state) continue;
+    const { result } = await callServer('/api/adopt', { state });
+    if (result === 'imported') showToast('Вашите податоци се пренесени во новата база.', 'success', 10000);
+    if (result === 'archived') showToast('Во прелистувачот имаше постари податоци. Зачувани се како резервна копија.', 'success', 10000);
+  }
+  localStorage.setItem(BROWSER_DATA_MOVED_KEY, new Date().toISOString());
 }
 
 let liveCounterInterval = null;
 
-// 681 Collected Clients from CSV
-const COLLECTED_CSV_CLIENTS = [{ "id": "csv_1", "firstName": "Ljupco", "lastName": "Ananiev", "phone": "078726640", "cardNumber": "", "notes": "" }, { "id": "csv_2", "firstName": "Nikola", "lastName": "Dimitrievski", "phone": "077658589", "cardNumber": "", "notes": "" }, { "id": "csv_3", "firstName": "Hristina", "lastName": "Savevska", "phone": "071377093", "cardNumber": "", "notes": "" }, { "id": "csv_4", "firstName": "Pamela", "lastName": "", "phone": "078823842", "cardNumber": "", "notes": "" }, { "id": "csv_5", "firstName": "Marko", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_6", "firstName": "Vasil", "lastName": "Rafaelovski", "phone": "078335589", "cardNumber": "", "notes": "" }, { "id": "csv_7", "firstName": "Vasilij", "lastName": "Smilkov", "phone": "070342232", "cardNumber": "", "notes": "" }, { "id": "csv_8", "firstName": "Ilco", "lastName": "Nikolovski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_9", "firstName": "Viktor", "lastName": "Kocev", "phone": "070842099", "cardNumber": "", "notes": "" }, { "id": "csv_10", "firstName": "Marija", "lastName": "Lazarova", "phone": "078661897", "cardNumber": "", "notes": "" }, { "id": "csv_11", "firstName": "Marko", "lastName": "Bogdanovik", "phone": "078302899", "cardNumber": "", "notes": "" }, { "id": "csv_12", "firstName": "Stojan", "lastName": "Dimovski", "phone": "078353195", "cardNumber": "", "notes": "" }, { "id": "csv_13", "firstName": "Oliver", "lastName": "Stoimenov", "phone": "071245757", "cardNumber": "", "notes": "" }, { "id": "csv_14", "firstName": "Aleksandra", "lastName": "Stankovski", "phone": "073830915", "cardNumber": "", "notes": "" }, { "id": "csv_15", "firstName": "Nikola", "lastName": "stojkov", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_16", "firstName": "Ilaria", "lastName": "Ivanova", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_17", "firstName": "Sasko", "lastName": "Krstovski", "phone": "078869620", "cardNumber": "", "notes": "" }, { "id": "csv_18", "firstName": "Gligorce", "lastName": "Jakimov", "phone": "078396780", "cardNumber": "", "notes": "" }, { "id": "csv_19", "firstName": "Vlatko", "lastName": "Trajcevski", "phone": "075300581", "cardNumber": "", "notes": "" }, { "id": "csv_20", "firstName": "Lazar", "lastName": "Simonovski", "phone": "070362411", "cardNumber": "", "notes": "" }, { "id": "csv_21", "firstName": "Sofi", "lastName": "Vidoevska", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_22", "firstName": "Eva", "lastName": "Pesevska", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_23", "firstName": "Stojan", "lastName": "Stojanov", "phone": "071613139", "cardNumber": "", "notes": "" }, { "id": "csv_24", "firstName": "Ilina", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_25", "firstName": "Damjan", "lastName": "Dimoveski", "phone": "075277410", "cardNumber": "", "notes": "" }, { "id": "csv_26", "firstName": "Goce", "lastName": "Dimiskovski", "phone": "070762667", "cardNumber": "", "notes": "" }, { "id": "csv_27", "firstName": "Metodi", "lastName": "Jordanov", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_28", "firstName": "vlatko", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_29", "firstName": "Suzana", "lastName": "Runteva", "phone": "070304456", "cardNumber": "", "notes": "" }, { "id": "csv_30", "firstName": "Ivana", "lastName": "Kitanovska", "phone": "070857415", "cardNumber": "", "notes": "" }, { "id": "csv_31", "firstName": "Kalija", "lastName": "", "phone": "070811219", "cardNumber": "", "notes": "" }, { "id": "csv_32", "firstName": "Zoran", "lastName": "Panov", "phone": "070863812", "cardNumber": "", "notes": "" }, { "id": "csv_33", "firstName": "Darko", "lastName": "tigar", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_34", "firstName": "Emilija", "lastName": "Stojanova", "phone": "078386488", "cardNumber": "", "notes": "" }, { "id": "csv_35", "firstName": "MIodrag", "lastName": "Jovcevski", "phone": "078886429", "cardNumber": "", "notes": "" }, { "id": "csv_36", "firstName": "Andrej", "lastName": "Karanfilov", "phone": "070231355", "cardNumber": "", "notes": "" }, { "id": "csv_37", "firstName": "Aleksandar", "lastName": "Mojsovski", "phone": "075498898", "cardNumber": "", "notes": "" }, { "id": "csv_38", "firstName": "Petra", "lastName": "", "phone": "075630669", "cardNumber": "", "notes": "" }, { "id": "csv_39", "firstName": "Martin", "lastName": "Velickovski", "phone": "078446095", "cardNumber": "", "notes": "" }, { "id": "csv_40", "firstName": "Renato", "lastName": "", "phone": "36705856771", "cardNumber": "", "notes": "" }, { "id": "csv_41", "firstName": "Aleksandar", "lastName": "Zaovski", "phone": "078340952", "cardNumber": "", "notes": "" }, { "id": "csv_42", "firstName": "Viktor", "lastName": "Tanevski", "phone": "077450312", "cardNumber": "", "notes": "" }, { "id": "csv_43", "firstName": "Darko", "lastName": "Trajkovski", "phone": "077790202", "cardNumber": "", "notes": "" }, { "id": "csv_44", "firstName": "Zoran", "lastName": "Atanasov", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_45", "firstName": "Marijan", "lastName": "Nacev", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_46", "firstName": "Rubin", "lastName": "Dimitriov", "phone": "071242209", "cardNumber": "", "notes": "" }, { "id": "csv_47", "firstName": "Borce", "lastName": "Nikolov", "phone": "070528205", "cardNumber": "", "notes": "" }, { "id": "csv_48", "firstName": "Jane", "lastName": "Mitrev", "phone": "070324256", "cardNumber": "", "notes": "" }, { "id": "csv_49", "firstName": "Kristijan", "lastName": "Stojkov", "phone": "078374016", "cardNumber": "", "notes": "" }, { "id": "csv_50", "firstName": "Angela", "lastName": "Surlevski", "phone": "075612208", "cardNumber": "", "notes": "" }, { "id": "csv_51", "firstName": "Ivica", "lastName": "Trajkovski", "phone": "076262642", "cardNumber": "", "notes": "" }, { "id": "csv_52", "firstName": "Viktor", "lastName": "Angelovski", "phone": "071216043", "cardNumber": "", "notes": "" }, { "id": "csv_53", "firstName": "Dejan", "lastName": "Angelov", "phone": "078297017", "cardNumber": "", "notes": "" }, { "id": "csv_54", "firstName": "David", "lastName": "Manev", "phone": "077710753", "cardNumber": "", "notes": "" }, { "id": "csv_55", "firstName": "Aleksandra", "lastName": "Pejcinska", "phone": "075209820", "cardNumber": "", "notes": "" }, { "id": "csv_56", "firstName": "Boban", "lastName": "Tonevski", "phone": "070542983", "cardNumber": "", "notes": "" }, { "id": "csv_57", "firstName": "Dalibor", "lastName": "Sazdov", "phone": "077854748", "cardNumber": "", "notes": "" }, { "id": "csv_58", "firstName": "Bobi", "lastName": "Bogdanovik", "phone": "078444306", "cardNumber": "", "notes": "" }, { "id": "csv_59", "firstName": "Petar", "lastName": "Tumbevski", "phone": "077900199", "cardNumber": "", "notes": "" }, { "id": "csv_60", "firstName": "Bojana", "lastName": "Stosik", "phone": "078257219", "cardNumber": "", "notes": "" }, { "id": "csv_61", "firstName": "Dalibor", "lastName": "Stoimenov", "phone": "071635326", "cardNumber": "", "notes": "" }, { "id": "csv_62", "firstName": "Ognen", "lastName": "Kuzmanovski", "phone": "071216208", "cardNumber": "", "notes": "" }, { "id": "csv_63", "firstName": "VLATKO", "lastName": "nas", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_64", "firstName": "Borjan", "lastName": "Tusevski", "phone": "078226501", "cardNumber": "", "notes": "" }, { "id": "csv_65", "firstName": "Miroslav", "lastName": "Lazarevski", "phone": "071894753", "cardNumber": "", "notes": "" }, { "id": "csv_66", "firstName": "Ivica", "lastName": "Kostov", "phone": "078292090", "cardNumber": "", "notes": "" }, { "id": "csv_67", "firstName": "Angele", "lastName": "Buzalkovski", "phone": "075328360", "cardNumber": "", "notes": "" }, { "id": "csv_68", "firstName": "Balto", "lastName": "", "phone": "075562789", "cardNumber": "", "notes": "" }, { "id": "csv_69", "firstName": "Dalibor", "lastName": "Todorovski", "phone": "076793491", "cardNumber": "", "notes": "" }, { "id": "csv_70", "firstName": "Toni", "lastName": "Krstevski", "phone": "078204548", "cardNumber": "", "notes": "" }, { "id": "csv_71", "firstName": "Marija", "lastName": "Ivanovska", "phone": "076302086", "cardNumber": "", "notes": "" }, { "id": "csv_72", "firstName": "Marija", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_73", "firstName": "Katerina", "lastName": "Gulev", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_74", "firstName": "Keti", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_75", "firstName": "Keti", "lastName": "", "phone": "071270767", "cardNumber": "", "notes": "" }, { "id": "csv_76", "firstName": "Dragan", "lastName": "Lefkov", "phone": "075309380", "cardNumber": "", "notes": "" }, { "id": "csv_77", "firstName": "Kire", "lastName": "Bozinov", "phone": "078816390", "cardNumber": "", "notes": "" }, { "id": "csv_78", "firstName": "Bojan", "lastName": "Iliev", "phone": "078394957", "cardNumber": "", "notes": "" }, { "id": "csv_79", "firstName": "Milan", "lastName": "Anastasovski", "phone": "077934549", "cardNumber": "", "notes": "" }, { "id": "csv_80", "firstName": "Daniel", "lastName": "Mladenovski", "phone": "076250133", "cardNumber": "", "notes": "" }, { "id": "csv_81", "firstName": "Gose", "lastName": "Kusevski", "phone": "070337765", "cardNumber": "", "notes": "" }, { "id": "csv_82", "firstName": "Violetka", "lastName": "Nencevik", "phone": "078313894", "cardNumber": "", "notes": "" }, { "id": "csv_83", "firstName": "Milena", "lastName": "Ristevska", "phone": "078257483", "cardNumber": "", "notes": "" }, { "id": "csv_84", "firstName": "Marinela", "lastName": "Ristova", "phone": "071757424", "cardNumber": "", "notes": "" }, { "id": "csv_85", "firstName": "Marinela", "lastName": "Ristova", "phone": "078298855", "cardNumber": "", "notes": "" }, { "id": "csv_86", "firstName": "Ace", "lastName": "mazni", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_87", "firstName": "Martin", "lastName": "Cuckov", "phone": "078368407", "cardNumber": "", "notes": "" }, { "id": "csv_88", "firstName": "Ace", "lastName": "probistip", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_89", "firstName": "Mice", "lastName": "Stojanovski", "phone": "070439871", "cardNumber": "", "notes": "" }, { "id": "csv_90", "firstName": "Milorad", "lastName": "", "phone": "072614086", "cardNumber": "", "notes": "" }, { "id": "csv_91", "firstName": "Aleksej", "lastName": "", "phone": "077575712", "cardNumber": "", "notes": "" }, { "id": "csv_92", "firstName": "Mile", "lastName": "Davcevski", "phone": "077937749", "cardNumber": "", "notes": "" }, { "id": "csv_93", "firstName": "Saso", "lastName": "Panev", "phone": "070804000", "cardNumber": "", "notes": "" }, { "id": "csv_94", "firstName": "kire", "lastName": "Jancevski", "phone": "078689646", "cardNumber": "", "notes": "" }, { "id": "csv_95", "firstName": "Mirjana", "lastName": "Strahilova", "phone": "078271130", "cardNumber": "", "notes": "" }, { "id": "csv_96", "firstName": "Aleksandar", "lastName": "Jovanovic", "phone": "38162333153", "cardNumber": "", "notes": "" }, { "id": "csv_97", "firstName": "Riste", "lastName": "Petesev", "phone": "071227223", "cardNumber": "", "notes": "" }, { "id": "csv_98", "firstName": "Florenca", "lastName": "Stojanova", "phone": "0762474968", "cardNumber": "", "notes": "" }, { "id": "csv_99", "firstName": "Nasko", "lastName": "Stefanovik", "phone": "071382980", "cardNumber": "", "notes": "" }, { "id": "csv_100", "firstName": "Ivica", "lastName": "Ristovski", "phone": "071666110", "cardNumber": "", "notes": "" }, { "id": "csv_101", "firstName": "Petar", "lastName": "Jakimov", "phone": "077924013", "cardNumber": "", "notes": "" }, { "id": "csv_102", "firstName": "Martin", "lastName": "Rusevski", "phone": "070369583", "cardNumber": "", "notes": "" }, { "id": "csv_103", "firstName": "Filip", "lastName": "Krstevski", "phone": "078382654", "cardNumber": "", "notes": "" }, { "id": "csv_104", "firstName": "Aleksandar", "lastName": "Dzimovski", "phone": "071331378", "cardNumber": "", "notes": "" }, { "id": "csv_105", "firstName": "Bojan", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_106", "firstName": "Konstantin", "lastName": "Mircevski", "phone": "076408060", "cardNumber": "", "notes": "" }, { "id": "csv_107", "firstName": "Marina", "lastName": "Jandrevska", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_108", "firstName": "ANDREJ", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_109", "firstName": "Filip", "lastName": "Arnaudov", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_110", "firstName": "David", "lastName": "Ivanovski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_111", "firstName": "Dejan", "lastName": "Spasovski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_112", "firstName": "Dragan", "lastName": "Daskalovski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_113", "firstName": "Blagoja", "lastName": "Sazdovski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_114", "firstName": "Aleksandar", "lastName": "Belicev", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_115", "firstName": "Dragica", "lastName": "Ivanovska Arsovska", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_116", "firstName": "Daliborka", "lastName": "Demjanska", "phone": "070255280", "cardNumber": "", "notes": "" }, { "id": "csv_117", "firstName": "Nela", "lastName": "Angelova", "phone": "076369060", "cardNumber": "", "notes": "" }, { "id": "csv_118", "firstName": "Gabriela", "lastName": "Gocevska", "phone": "070935018", "cardNumber": "", "notes": "" }, { "id": "csv_119", "firstName": "Kristina", "lastName": "Serafimova", "phone": "070814356", "cardNumber": "", "notes": "" }, { "id": "csv_120", "firstName": "Verica", "lastName": "Trajkovska", "phone": "071248424", "cardNumber": "", "notes": "" }, { "id": "csv_121", "firstName": "Angel", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_122", "firstName": "Dragance", "lastName": "", "phone": "071220895", "cardNumber": "", "notes": "" }, { "id": "csv_123", "firstName": "Gigo", "lastName": "Veta", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_124", "firstName": "Stojance", "lastName": "Zafirov", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_125", "firstName": "Ana", "lastName": "Cuckova", "phone": "078222518", "cardNumber": "", "notes": "" }, { "id": "csv_126", "firstName": "Spirko", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_127", "firstName": "Aleksandar", "lastName": "Stojcev", "phone": "070717200", "cardNumber": "", "notes": "" }, { "id": "csv_128", "firstName": "Mia", "lastName": "", "phone": "071218682", "cardNumber": "", "notes": "" }, { "id": "csv_129", "firstName": "VojKAN", "lastName": "", "phone": "078712600", "cardNumber": "", "notes": "" }, { "id": "csv_130", "firstName": "Aleksandar", "lastName": "Nedelkovski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_131", "firstName": "Suzana", "lastName": "Popovska", "phone": "071542299", "cardNumber": "", "notes": "" }, { "id": "csv_132", "firstName": "Emilija", "lastName": "Cvretanovska", "phone": "078451080", "cardNumber": "", "notes": "" }, { "id": "csv_133", "firstName": "Darko", "lastName": "Stojcev", "phone": "078688609", "cardNumber": "", "notes": "" }, { "id": "csv_134", "firstName": "Iskra", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_135", "firstName": "Aleksandar", "lastName": "Conevski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_136", "firstName": "Momir", "lastName": "Spasovski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_137", "firstName": "Milos", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_138", "firstName": "Aleksandar", "lastName": "Arsov", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_139", "firstName": "Gordana", "lastName": "Neceva", "phone": "071220443", "cardNumber": "", "notes": "" }, { "id": "csv_140", "firstName": "Zorica", "lastName": "Andrea", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_141", "firstName": "Verica", "lastName": "Kostova", "phone": "078269630", "cardNumber": "", "notes": "" }, { "id": "csv_142", "firstName": "Ivan", "lastName": "Simonovski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_143", "firstName": "Aleksandar", "lastName": "Leov", "phone": "071360836", "cardNumber": "", "notes": "" }, { "id": "csv_144", "firstName": "Dragan", "lastName": "Reskov", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_145", "firstName": "Elena", "lastName": "Tasevska", "phone": "078335105", "cardNumber": "", "notes": "" }, { "id": "csv_146", "firstName": "Trajce", "lastName": "Mitkovski", "phone": "070357577", "cardNumber": "", "notes": "" }, { "id": "csv_147", "firstName": "Neso", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_148", "firstName": "Gordana", "lastName": "Dimovska", "phone": "076622329", "cardNumber": "", "notes": "" }, { "id": "csv_149", "firstName": "Kirco", "lastName": "Nikolovski", "phone": "071366175", "cardNumber": "", "notes": "" }, { "id": "csv_150", "firstName": "Aleksandar", "lastName": "Georgiev", "phone": "070569666", "cardNumber": "", "notes": "" }, { "id": "csv_151", "firstName": "Blaze", "lastName": "Milev", "phone": "071225288", "cardNumber": "", "notes": "" }, { "id": "csv_152", "firstName": "Gorjan", "lastName": "", "phone": "071215729", "cardNumber": "", "notes": "" }, { "id": "csv_153", "firstName": "Vedrana", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_154", "firstName": "Cvetan", "lastName": "Jovevski", "phone": "075421561", "cardNumber": "", "notes": "" }, { "id": "csv_155", "firstName": "Slavco", "lastName": "Todorov", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_156", "firstName": "Sasko", "lastName": "Dungevski", "phone": "077980924", "cardNumber": "", "notes": "" }, { "id": "csv_157", "firstName": "Ilija", "lastName": "Nakasev", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_158", "firstName": "Dalibor", "lastName": "Antevski", "phone": "070666651", "cardNumber": "", "notes": "" }, { "id": "csv_159", "firstName": "Stefan", "lastName": "Atanasov", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_160", "firstName": "Nikola", "lastName": "Lakovik", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_161", "firstName": "Jakov", "lastName": "Filipov", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_162", "firstName": "Hristijan", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_163", "firstName": "Stefan", "lastName": "Nikolco", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_164", "firstName": "Bisera", "lastName": "", "phone": "070245210", "cardNumber": "", "notes": "" }, { "id": "csv_165", "firstName": "Elena", "lastName": "Kostadinovska", "phone": "071274734", "cardNumber": "", "notes": "" }, { "id": "csv_166", "firstName": "Aneta", "lastName": "Demerdzieva", "phone": "075551851", "cardNumber": "", "notes": "" }, { "id": "csv_167", "firstName": "Boban", "lastName": "Cvetkovski", "phone": "070503158", "cardNumber": "", "notes": "" }, { "id": "csv_168", "firstName": "Martin", "lastName": "Stojcev", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_169", "firstName": "Zlatko", "lastName": "Ivanov", "phone": "071227306", "cardNumber": "", "notes": "" }, { "id": "csv_170", "firstName": "Hristijan", "lastName": "Todorovski", "phone": "072582095", "cardNumber": "", "notes": "" }, { "id": "csv_171", "firstName": "Mico", "lastName": "Cvetanovski", "phone": "078327516", "cardNumber": "", "notes": "" }, { "id": "csv_172", "firstName": "Zlatko", "lastName": "Georgievski", "phone": "078830769", "cardNumber": "", "notes": "" }, { "id": "csv_173", "firstName": "Iva", "lastName": "Stojanovic", "phone": "070255201", "cardNumber": "", "notes": "" }, { "id": "csv_174", "firstName": "Leon", "lastName": "Angelov", "phone": "078476716", "cardNumber": "", "notes": "" }, { "id": "csv_175", "firstName": "Goran", "lastName": "Nesovski", "phone": "078250685", "cardNumber": "", "notes": "" }, { "id": "csv_176", "firstName": "Ana", "lastName": "Stefanovska", "phone": "071820840", "cardNumber": "", "notes": "" }, { "id": "csv_177", "firstName": "Trajce", "lastName": "Spasovski", "phone": "078698668", "cardNumber": "", "notes": "" }, { "id": "csv_178", "firstName": "Alesia", "lastName": "", "phone": "075229433", "cardNumber": "", "notes": "" }, { "id": "csv_179", "firstName": "Milan", "lastName": "", "phone": "074606162", "cardNumber": "", "notes": "" }, { "id": "csv_180", "firstName": "Goce", "lastName": "Dinovski", "phone": "385976760636", "cardNumber": "", "notes": "" }, { "id": "csv_181", "firstName": "Nikolija", "lastName": "IT", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_182", "firstName": "Venco", "lastName": "Teodosievski", "phone": "078313003", "cardNumber": "", "notes": "" }, { "id": "csv_183", "firstName": "Gorgi", "lastName": "Mitkov", "phone": "078731219", "cardNumber": "", "notes": "" }, { "id": "csv_184", "firstName": "Bojan", "lastName": "Angelovski", "phone": "071740005", "cardNumber": "", "notes": "" }, { "id": "csv_185", "firstName": "Gore", "lastName": "Janev", "phone": "076211500", "cardNumber": "", "notes": "" }, { "id": "csv_186", "firstName": "Mikere", "lastName": "Nedzipova", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_187", "firstName": "Gorgi", "lastName": "Vladimirov", "phone": "071270490", "cardNumber": "", "notes": "" }, { "id": "csv_188", "firstName": "Laze", "lastName": "Micev", "phone": "074224205", "cardNumber": "", "notes": "" }, { "id": "csv_189", "firstName": "Martina", "lastName": "Trajkovska", "phone": "078711019", "cardNumber": "", "notes": "" }, { "id": "csv_190", "firstName": "Sara", "lastName": "Stoilovska", "phone": "078425993", "cardNumber": "", "notes": "" }, { "id": "csv_191", "firstName": "Bosko", "lastName": "Kostencovski", "phone": "070342164", "cardNumber": "", "notes": "" }, { "id": "csv_192", "firstName": "Pavle", "lastName": "Popadinov", "phone": "076444696", "cardNumber": "", "notes": "" }, { "id": "csv_193", "firstName": "Sofi", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_194", "firstName": "Dragos", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_195", "firstName": "Martin", "lastName": "Popovski", "phone": "078453087", "cardNumber": "", "notes": "" }, { "id": "csv_196", "firstName": "Vasko", "lastName": "Panovski", "phone": "077449131", "cardNumber": "", "notes": "" }, { "id": "csv_197", "firstName": "Venco", "lastName": "Karakolev", "phone": "078275498", "cardNumber": "", "notes": "" }, { "id": "csv_198", "firstName": "Milan", "lastName": "Jovanovski", "phone": "078431273", "cardNumber": "", "notes": "" }, { "id": "csv_199", "firstName": "Vlade", "lastName": "Jordanov", "phone": "071311093", "cardNumber": "", "notes": "" }, { "id": "csv_200", "firstName": "Kristina", "lastName": "Malinkovsk", "phone": "077697036", "cardNumber": "", "notes": "" }, { "id": "csv_201", "firstName": "Hristijan", "lastName": "Velickovski", "phone": "078339345", "cardNumber": "", "notes": "" }, { "id": "csv_202", "firstName": "Tose", "lastName": "Ivanov", "phone": "078907001", "cardNumber": "", "notes": "" }, { "id": "csv_203", "firstName": "Dimitar", "lastName": "Malinov", "phone": "076200661", "cardNumber": "", "notes": "" }, { "id": "csv_204", "firstName": "Kosta", "lastName": "Spasevski", "phone": "071240848", "cardNumber": "", "notes": "" }, { "id": "csv_205", "firstName": "Spase", "lastName": "Nacev", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_206", "firstName": "Bobi", "lastName": "Efremov", "phone": "078235238", "cardNumber": "", "notes": "" }, { "id": "csv_207", "firstName": "Hristijan", "lastName": "Aleksandrov", "phone": "077759961", "cardNumber": "", "notes": "" }, { "id": "csv_208", "firstName": "Andrej", "lastName": "Georgiev", "phone": "074608366", "cardNumber": "", "notes": "" }, { "id": "csv_209", "firstName": "Metodi", "lastName": "Jordanov", "phone": "078307590", "cardNumber": "", "notes": "" }, { "id": "csv_210", "firstName": "Zlatko", "lastName": "Stojkov", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_211", "firstName": "Ana", "lastName": "Mihajlovska", "phone": "077714124", "cardNumber": "", "notes": "" }, { "id": "csv_212", "firstName": "Ivana", "lastName": "Kitanovsk", "phone": "070857415", "cardNumber": "", "notes": "" }, { "id": "csv_213", "firstName": "Darko", "lastName": "Arsov", "phone": "071544315", "cardNumber": "", "notes": "" }, { "id": "csv_214", "firstName": "Nikolce", "lastName": "Aleksandrov", "phone": "075332118", "cardNumber": "", "notes": "" }, { "id": "csv_215", "firstName": "Robert", "lastName": "Gocev", "phone": "078659715", "cardNumber": "", "notes": "" }, { "id": "csv_216", "firstName": "Ivana", "lastName": "Dabevska", "phone": "078241003", "cardNumber": "", "notes": "" }, { "id": "csv_217", "firstName": "Darko", "lastName": "Petrovski", "phone": "078475525", "cardNumber": "", "notes": "" }, { "id": "csv_218", "firstName": "Marijan", "lastName": "Radevski", "phone": "071277519", "cardNumber": "", "notes": "" }, { "id": "csv_219", "firstName": "Oliver", "lastName": "Spasovski", "phone": "070309524", "cardNumber": "", "notes": "" }, { "id": "csv_220", "firstName": "Trajce", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_221", "firstName": "Antonio", "lastName": "Arsenovski", "phone": "075366631", "cardNumber": "", "notes": "" }, { "id": "csv_222", "firstName": "Elena", "lastName": "Miteva", "phone": "071220799", "cardNumber": "", "notes": "" }, { "id": "csv_223", "firstName": "Vlado", "lastName": "Mladenov", "phone": "077688853", "cardNumber": "", "notes": "" }, { "id": "csv_224", "firstName": "Ile", "lastName": "Ilievski", "phone": "071316569", "cardNumber": "", "notes": "" }, { "id": "csv_225", "firstName": "Spiro", "lastName": "Manev", "phone": "070960870", "cardNumber": "", "notes": "" }, { "id": "csv_226", "firstName": "Julijana", "lastName": "Petrov", "phone": "078475525", "cardNumber": "", "notes": "" }, { "id": "csv_227", "firstName": "Olga", "lastName": "Penovska", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_228", "firstName": "Davor", "lastName": "Trajkovski", "phone": "078624520", "cardNumber": "", "notes": "" }, { "id": "csv_229", "firstName": "Marija", "lastName": "Kostadinovsk", "phone": "070304624", "cardNumber": "", "notes": "" }, { "id": "csv_230", "firstName": "Angel", "lastName": "Kocev", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_231", "firstName": "ZLate", "lastName": "Nakov", "phone": "071297938", "cardNumber": "", "notes": "" }, { "id": "csv_232", "firstName": "Bojan", "lastName": "Nikolovski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_233", "firstName": "AnA", "lastName": "K", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_234", "firstName": "Antonio", "lastName": "Lazov", "phone": "077523310", "cardNumber": "", "notes": "" }, { "id": "csv_235", "firstName": "Emilija", "lastName": "Angelova", "phone": "078431609", "cardNumber": "", "notes": "" }, { "id": "csv_236", "firstName": "Stole", "lastName": "Ilievski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_237", "firstName": "Elka", "lastName": "Tuneva", "phone": "075709509", "cardNumber": "", "notes": "" }, { "id": "csv_238", "firstName": "Nada", "lastName": "Velkova", "phone": "071266925", "cardNumber": "", "notes": "" }, { "id": "csv_239", "firstName": "Denis", "lastName": "Gorgiev", "phone": "071255791", "cardNumber": "", "notes": "" }, { "id": "csv_240", "firstName": "Martin", "lastName": "Jovanovski", "phone": "078925504", "cardNumber": "", "notes": "" }, { "id": "csv_241", "firstName": "Sofi", "lastName": "Stojanovska", "phone": "071253598", "cardNumber": "", "notes": "" }, { "id": "csv_242", "firstName": "Filip", "lastName": "Gutevski", "phone": "072246707", "cardNumber": "", "notes": "" }, { "id": "csv_243", "firstName": "Predrag", "lastName": "Nikolovski", "phone": "077903995", "cardNumber": "", "notes": "" }, { "id": "csv_244", "firstName": "Dime", "lastName": "Gapev", "phone": "075369200", "cardNumber": "", "notes": "" }, { "id": "csv_245", "firstName": "Cvetan", "lastName": "Nikolovski", "phone": "075738081", "cardNumber": "", "notes": "" }, { "id": "csv_246", "firstName": "ANEgumar", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_247", "firstName": "Zoran", "lastName": "Ognenovski", "phone": "071375058", "cardNumber": "", "notes": "" }, { "id": "csv_248", "firstName": "Gorgija", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_249", "firstName": "Manuela", "lastName": "Mitovska", "phone": "078573242", "cardNumber": "", "notes": "" }, { "id": "csv_250", "firstName": "120", "lastName": "119", "phone": "070200272", "cardNumber": "", "notes": "" }, { "id": "csv_251", "firstName": "Dijana", "lastName": "Gorgievska", "phone": "077915724", "cardNumber": "", "notes": "" }, { "id": "csv_252", "firstName": "Dejan", "lastName": "Sokolov", "phone": "078813800", "cardNumber": "", "notes": "" }, { "id": "csv_253", "firstName": "Daniel", "lastName": "Gorgievski", "phone": "077619130", "cardNumber": "", "notes": "" }, { "id": "csv_254", "firstName": "Goce", "lastName": "Atanasovski", "phone": "07077754282", "cardNumber": "", "notes": "" }, { "id": "csv_255", "firstName": "Pepi", "lastName": "Kocev", "phone": "078937574", "cardNumber": "", "notes": "" }, { "id": "csv_256", "firstName": "Martin", "lastName": "Kirov", "phone": "077679810", "cardNumber": "", "notes": "" }, { "id": "csv_257", "firstName": "Dragana", "lastName": "Nikolovski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_258", "firstName": "Igor", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_259", "firstName": "Marijanco", "lastName": "Zaov", "phone": "071246003", "cardNumber": "", "notes": "" }, { "id": "csv_260", "firstName": "Bube", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_261", "firstName": "Marija", "lastName": "Spasova", "phone": "070869007", "cardNumber": "", "notes": "" }, { "id": "csv_262", "firstName": "Kristina", "lastName": "Arsova", "phone": "075286644", "cardNumber": "", "notes": "" }, { "id": "csv_263", "firstName": "Emilija", "lastName": "Zaharieva", "phone": "078213306", "cardNumber": "", "notes": "" }, { "id": "csv_264", "firstName": "Jonce", "lastName": "Angelov", "phone": "070529905", "cardNumber": "", "notes": "" }, { "id": "csv_265", "firstName": "Jana", "lastName": "Vute", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_266", "firstName": "Daniela", "lastName": "Apostolova", "phone": "070831607", "cardNumber": "", "notes": "" }, { "id": "csv_267", "firstName": "Aleksandar", "lastName": "Aleksov", "phone": "078831367", "cardNumber": "", "notes": "" }, { "id": "csv_268", "firstName": "Saso", "lastName": "Aleksovski", "phone": "070246077", "cardNumber": "", "notes": "" }, { "id": "csv_269", "firstName": "Vlatko", "lastName": "Panev", "phone": "077941214", "cardNumber": "", "notes": "" }, { "id": "csv_270", "firstName": "Teodor", "lastName": "Nakov", "phone": "075630669", "cardNumber": "", "notes": "" }, { "id": "csv_271", "firstName": "Isak", "lastName": "Ristov", "phone": "075379053", "cardNumber": "", "notes": "" }, { "id": "csv_272", "firstName": "David", "lastName": "", "phone": "075428918", "cardNumber": "", "notes": "" }, { "id": "csv_273", "firstName": "Slobodan", "lastName": "Samardziev", "phone": "078461426", "cardNumber": "", "notes": "" }, { "id": "csv_274", "firstName": "Jovica", "lastName": "Efremovski", "phone": "072576000", "cardNumber": "", "notes": "" }, { "id": "csv_275", "firstName": "Gorgi", "lastName": "Tomev", "phone": "076808995", "cardNumber": "", "notes": "" }, { "id": "csv_276", "firstName": "Petar", "lastName": "Petrovski", "phone": "078729254", "cardNumber": "", "notes": "" }, { "id": "csv_277", "firstName": "Aleksandra", "lastName": "mladost", "phone": "072207603", "cardNumber": "", "notes": "" }, { "id": "csv_278", "firstName": "Zorana", "lastName": "Stoimenovska", "phone": "078403872", "cardNumber": "", "notes": "" }, { "id": "csv_279", "firstName": "Darijan", "lastName": "Ristov", "phone": "071859084", "cardNumber": "", "notes": "" }, { "id": "csv_280", "firstName": "Jasmin", "lastName": "Manaskovska", "phone": "077915728", "cardNumber": "", "notes": "" }, { "id": "csv_281", "firstName": "Ivan", "lastName": "Gelev", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_282", "firstName": "Goran", "lastName": "Perkov", "phone": "078325613", "cardNumber": "", "notes": "" }, { "id": "csv_283", "firstName": "Marija", "lastName": "Madzovska", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_284", "firstName": "Goran", "lastName": "Simonovski", "phone": "075936602", "cardNumber": "", "notes": "" }, { "id": "csv_285", "firstName": "Slave", "lastName": "Cigulevski", "phone": "076349042", "cardNumber": "", "notes": "" }, { "id": "csv_286", "firstName": "Milorad", "lastName": "Belkokevski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_287", "firstName": "Angela", "lastName": "Pockova", "phone": "078258141", "cardNumber": "", "notes": "" }, { "id": "csv_288", "firstName": "Pavlinka", "lastName": "Stoeva", "phone": "070793358", "cardNumber": "", "notes": "" }, { "id": "csv_289", "firstName": "Marijan", "lastName": "Andov", "phone": "075665984", "cardNumber": "", "notes": "" }, { "id": "csv_290", "firstName": "Vedran", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_291", "firstName": "Tanja", "lastName": "Ignatovska", "phone": "070607211", "cardNumber": "", "notes": "" }, { "id": "csv_292", "firstName": "Katerina", "lastName": "Vasileva", "phone": "070403299", "cardNumber": "", "notes": "" }, { "id": "csv_293", "firstName": "Sasko", "lastName": "Janev", "phone": "070239628", "cardNumber": "", "notes": "" }, { "id": "csv_294", "firstName": "Mite", "lastName": "Nikolovski", "phone": "070952746", "cardNumber": "", "notes": "" }, { "id": "csv_295", "firstName": "Aleksandar", "lastName": "Dimav", "phone": "076344525", "cardNumber": "", "notes": "" }, { "id": "csv_296", "firstName": "Dora", "lastName": "Tasevska", "phone": "072311231", "cardNumber": "", "notes": "" }, { "id": "csv_297", "firstName": "Aleksandar", "lastName": "Todosovski", "phone": "078387835", "cardNumber": "", "notes": "" }, { "id": "csv_298", "firstName": "Biljana", "lastName": "Janevska", "phone": "070865832", "cardNumber": "", "notes": "" }, { "id": "csv_299", "firstName": "Ilija", "lastName": "Sajnovski", "phone": "078266188", "cardNumber": "", "notes": "" }, { "id": "csv_300", "firstName": "Tina", "lastName": "Mandil", "phone": "078368383", "cardNumber": "", "notes": "" }, { "id": "csv_301", "firstName": "Gigo", "lastName": "", "phone": "078451498", "cardNumber": "", "notes": "" }, { "id": "csv_302", "firstName": "Darko", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_303", "firstName": "Damjan", "lastName": "", "phone": "072245642", "cardNumber": "", "notes": "" }, { "id": "csv_304", "firstName": "Ivan", "lastName": "Aleksandrov", "phone": "076569171", "cardNumber": "", "notes": "" }, { "id": "csv_305", "firstName": "Mihael", "lastName": "Minov", "phone": "070313478", "cardNumber": "", "notes": "" }, { "id": "csv_306", "firstName": "Ana", "lastName": "Krsteva", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_307", "firstName": "Mile", "lastName": "Serafimov", "phone": "078643609", "cardNumber": "", "notes": "" }, { "id": "csv_308", "firstName": "Vasko", "lastName": "", "phone": "071308158", "cardNumber": "", "notes": "" }, { "id": "csv_309", "firstName": "Darijan", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_310", "firstName": "Kristijan", "lastName": "Stancevski", "phone": "071486824", "cardNumber": "", "notes": "" }, { "id": "csv_311", "firstName": "Danica", "lastName": "Vasileva", "phone": "071316678", "cardNumber": "", "notes": "" }, { "id": "csv_312", "firstName": "Dejan", "lastName": "Dodevski", "phone": "076463599", "cardNumber": "", "notes": "" }, { "id": "csv_313", "firstName": "Goran", "lastName": "Kocevski", "phone": "071285228", "cardNumber": "", "notes": "" }, { "id": "csv_314", "firstName": "Mila", "lastName": "Sokolova", "phone": "078921178", "cardNumber": "", "notes": "" }, { "id": "csv_315", "firstName": "Vasko", "lastName": "", "phone": "078308158", "cardNumber": "", "notes": "" }, { "id": "csv_316", "firstName": "Aleksandar", "lastName": "Koloski", "phone": "078220728", "cardNumber": "", "notes": "" }, { "id": "csv_317", "firstName": "Brankica", "lastName": "Lazarevska", "phone": "075367653", "cardNumber": "", "notes": "" }, { "id": "csv_318", "firstName": "Anastasija", "lastName": "Stojcevska", "phone": "075278615", "cardNumber": "", "notes": "" }, { "id": "csv_319", "firstName": "Ruzica", "lastName": "", "phone": "078308891", "cardNumber": "", "notes": "" }, { "id": "csv_320", "firstName": "Kristijan", "lastName": "Stancevski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_321", "firstName": "Mega", "lastName": "Misovska", "phone": "070996438", "cardNumber": "", "notes": "" }, { "id": "csv_322", "firstName": "Mihaela", "lastName": "", "phone": "070276023", "cardNumber": "", "notes": "" }, { "id": "csv_323", "firstName": "Aleksandar", "lastName": "Tanov", "phone": "071607678", "cardNumber": "", "notes": "" }, { "id": "csv_324", "firstName": "Denis", "lastName": "Manasiev", "phone": "070989110", "cardNumber": "", "notes": "" }, { "id": "csv_325", "firstName": "Aleksej", "lastName": "Jakimovski", "phone": "071382431", "cardNumber": "", "notes": "" }, { "id": "csv_326", "firstName": "Stefan", "lastName": "Temelkovski", "phone": "071535197", "cardNumber": "", "notes": "" }, { "id": "csv_327", "firstName": "Vlatko", "lastName": "Conevski", "phone": "078620699", "cardNumber": "", "notes": "" }, { "id": "csv_328", "firstName": "Elena", "lastName": "Merdovik", "phone": "078360328", "cardNumber": "", "notes": "" }, { "id": "csv_329", "firstName": "Sarac", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_330", "firstName": "Jordanco", "lastName": "Postolov", "phone": "078937084", "cardNumber": "", "notes": "" }, { "id": "csv_331", "firstName": "Jovica", "lastName": "Senovski", "phone": "075278786", "cardNumber": "", "notes": "" }, { "id": "csv_332", "firstName": "Mario", "lastName": "Dimitrievski", "phone": "070235691", "cardNumber": "", "notes": "" }, { "id": "csv_333", "firstName": "Dejan", "lastName": "Nikolovski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_334", "firstName": "Aleksandar", "lastName": "Krstevski", "phone": "079243427", "cardNumber": "", "notes": "" }, { "id": "csv_335", "firstName": "Vojce", "lastName": "Zivkovik", "phone": "078386465", "cardNumber": "", "notes": "" }, { "id": "csv_336", "firstName": "Ivan", "lastName": "Lalevski", "phone": "075230393", "cardNumber": "", "notes": "" }, { "id": "csv_337", "firstName": "Zoran", "lastName": "Sijakov", "phone": "077673740", "cardNumber": "", "notes": "" }, { "id": "csv_338", "firstName": "Ana", "lastName": "Lalevska", "phone": "078337868", "cardNumber": "", "notes": "" }, { "id": "csv_339", "firstName": "Sime", "lastName": "Arsovski", "phone": "077673866", "cardNumber": "", "notes": "" }, { "id": "csv_340", "firstName": "Todor", "lastName": "Arsov", "phone": "078613869", "cardNumber": "", "notes": "" }, { "id": "csv_341", "firstName": "Riste", "lastName": "Petrovski", "phone": "076770661", "cardNumber": "", "notes": "" }, { "id": "csv_342", "firstName": "Milena", "lastName": "Lazarevska", "phone": "078461296", "cardNumber": "", "notes": "" }, { "id": "csv_343", "firstName": "Tome", "lastName": "Trencev", "phone": "070329195", "cardNumber": "", "notes": "" }, { "id": "csv_344", "firstName": "Sofija", "lastName": "Cimorkovska", "phone": "070889574", "cardNumber": "", "notes": "" }, { "id": "csv_345", "firstName": "Stojan", "lastName": "Iliev", "phone": "075531077", "cardNumber": "", "notes": "" }, { "id": "csv_346", "firstName": "Mario", "lastName": "Dejanov", "phone": "072248012", "cardNumber": "", "notes": "" }, { "id": "csv_347", "firstName": "Dusko", "lastName": "rodnini", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_348", "firstName": "Antonio", "lastName": "TImov", "phone": "078588065", "cardNumber": "", "notes": "" }, { "id": "csv_349", "firstName": "Blagojco", "lastName": "Maksimov", "phone": "075434284", "cardNumber": "", "notes": "" }, { "id": "csv_350", "firstName": "Lazar", "lastName": "Manev", "phone": "070206693", "cardNumber": "", "notes": "" }, { "id": "csv_351", "firstName": "Filip", "lastName": "Velickovic", "phone": "078200515", "cardNumber": "", "notes": "" }, { "id": "csv_352", "firstName": "Angelce", "lastName": "Zdravkov", "phone": "078343544", "cardNumber": "", "notes": "" }, { "id": "csv_353", "firstName": "Elvis", "lastName": "Mandak", "phone": "070380123", "cardNumber": "", "notes": "" }, { "id": "csv_354", "firstName": "Darko", "lastName": "Stojkovski", "phone": "071547478", "cardNumber": "", "notes": "" }, { "id": "csv_355", "firstName": "Aleksija", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_356", "firstName": "Mihaela", "lastName": "Kiradziska", "phone": "078336940", "cardNumber": "", "notes": "" }, { "id": "csv_357", "firstName": "Monika", "lastName": "Gorgieva", "phone": "078401231", "cardNumber": "", "notes": "" }, { "id": "csv_358", "firstName": "Aleksandar", "lastName": "Petrov", "phone": "070793070", "cardNumber": "", "notes": "" }, { "id": "csv_359", "firstName": "Boban", "lastName": "Smilevski", "phone": "070938825", "cardNumber": "", "notes": "" }, { "id": "csv_360", "firstName": "Zoran", "lastName": "Makarenkov", "phone": "074602203", "cardNumber": "", "notes": "" }, { "id": "csv_361", "firstName": "Vlatko", "lastName": "Jovanovski", "phone": "077580809", "cardNumber": "", "notes": "" }, { "id": "csv_362", "firstName": "uzinka", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_363", "firstName": "Goran", "lastName": "Anakijev", "phone": "078602627", "cardNumber": "", "notes": "" }, { "id": "csv_364", "firstName": "Kate", "lastName": "k", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_365", "firstName": "Ivanco", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_366", "firstName": "Maksim", "lastName": "", "phone": "072222023", "cardNumber": "", "notes": "" }, { "id": "csv_367", "firstName": "Kristijan", "lastName": "Janevski", "phone": "078260571", "cardNumber": "", "notes": "" }, { "id": "csv_368", "firstName": "Dimitar", "lastName": "Gorgiev", "phone": "071227275", "cardNumber": "", "notes": "" }, { "id": "csv_369", "firstName": "Stefce", "lastName": "Iliev", "phone": "078718284", "cardNumber": "", "notes": "" }, { "id": "csv_370", "firstName": "Vidoevski", "lastName": "Sofi i Kalin", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_371", "firstName": "Marija", "lastName": "Kirovska", "phone": "078249190", "cardNumber": "", "notes": "" }, { "id": "csv_372", "firstName": "Kiril", "lastName": "Milanov", "phone": "078370055", "cardNumber": "", "notes": "" }, { "id": "csv_373", "firstName": "Kiril", "lastName": "Milanov", "phone": "072607602", "cardNumber": "", "notes": "" }, { "id": "csv_374", "firstName": "Delfina", "lastName": "Apostolova", "phone": "070274582", "cardNumber": "", "notes": "" }, { "id": "csv_375", "firstName": "VLatce", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_376", "firstName": "Stefan", "lastName": "Kocev", "phone": "078348894", "cardNumber": "", "notes": "" }, { "id": "csv_377", "firstName": "Sandra", "lastName": "Atanasovska", "phone": "079322781", "cardNumber": "", "notes": "" }, { "id": "csv_378", "firstName": "Jovan", "lastName": "Pesevski", "phone": "077884394", "cardNumber": "", "notes": "" }, { "id": "csv_379", "firstName": "Zlatko", "lastName": "Manasievski", "phone": "078993430", "cardNumber": "", "notes": "" }, { "id": "csv_380", "firstName": "Zlatko", "lastName": "Trajcev", "phone": "071598313", "cardNumber": "", "notes": "" }, { "id": "csv_381", "firstName": "Marija", "lastName": "Gegovska", "phone": "072252066", "cardNumber": "", "notes": "" }, { "id": "csv_382", "firstName": "Siam", "lastName": "Majsara", "phone": "077905696", "cardNumber": "", "notes": "" }, { "id": "csv_383", "firstName": "Goran", "lastName": "v", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_384", "firstName": "Konstantina", "lastName": "Mihailova", "phone": "078326820", "cardNumber": "", "notes": "" }, { "id": "csv_385", "firstName": "Darko", "lastName": "Trajanovski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_386", "firstName": "Jovana", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_387", "firstName": "Lucija", "lastName": "Blazevska", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_388", "firstName": "Ivana", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_389", "firstName": "Matea", "lastName": "Simeonova", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_390", "firstName": "Dorotea", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_391", "firstName": "Aleks", "lastName": "Doncevski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_392", "firstName": "Andrea", "lastName": "Danilova", "phone": "078381155", "cardNumber": "", "notes": "" }, { "id": "csv_393", "firstName": "Milenko", "lastName": "Filipov", "phone": "072313165", "cardNumber": "", "notes": "" }, { "id": "csv_394", "firstName": "Ane", "lastName": "Simonov", "phone": "071373436", "cardNumber": "", "notes": "" }, { "id": "csv_395", "firstName": "Predrag", "lastName": "Milanov", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_396", "firstName": "Luka", "lastName": "Ivanovski", "phone": "075995965", "cardNumber": "", "notes": "" }, { "id": "csv_397", "firstName": "Ivana", "lastName": "Pavlova", "phone": "070388218", "cardNumber": "", "notes": "" }, { "id": "csv_398", "firstName": "Meglena", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_399", "firstName": "Nikola", "lastName": "Sokolovski", "phone": "075231046", "cardNumber": "", "notes": "" }, { "id": "csv_400", "firstName": "David", "lastName": "Mkitevski", "phone": "078807499", "cardNumber": "", "notes": "" }, { "id": "csv_401", "firstName": "Filip", "lastName": "Janevski", "phone": "070292690", "cardNumber": "", "notes": "" }, { "id": "csv_402", "firstName": "Nena", "lastName": "Goceva", "phone": "077595871", "cardNumber": "", "notes": "" }, { "id": "csv_403", "firstName": "Natalija", "lastName": "Dalevska", "phone": "078915591", "cardNumber": "", "notes": "" }, { "id": "csv_404", "firstName": "Sultana", "lastName": "Lazova", "phone": "073858230", "cardNumber": "", "notes": "" }, { "id": "csv_405", "firstName": "Darko", "lastName": "Denkov", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_406", "firstName": "Bojana", "lastName": "Teretanska", "phone": "078698516", "cardNumber": "", "notes": "" }, { "id": "csv_407", "firstName": "Viktorija", "lastName": "Rojdeva", "phone": "078235600", "cardNumber": "", "notes": "" }, { "id": "csv_408", "firstName": "Daniel", "lastName": "Bogeski", "phone": "075680091", "cardNumber": "", "notes": "" }, { "id": "csv_409", "firstName": "Koce", "lastName": "Grozdovski", "phone": "075415464", "cardNumber": "", "notes": "" }, { "id": "csv_410", "firstName": "Emil", "lastName": "Emilov", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_411", "firstName": "Tanja", "lastName": "Angelova", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_412", "firstName": "Todor", "lastName": "Manev", "phone": "078854050", "cardNumber": "", "notes": "" }, { "id": "csv_413", "firstName": "Zarko", "lastName": "Mladenovski", "phone": "078456263", "cardNumber": "", "notes": "" }, { "id": "csv_414", "firstName": "Snezana", "lastName": "Trajcevska", "phone": "072246713", "cardNumber": "", "notes": "" }, { "id": "csv_415", "firstName": "Teona", "lastName": "Dimkova", "phone": "072244861", "cardNumber": "", "notes": "" }, { "id": "csv_416", "firstName": "Blagica", "lastName": "Tasova", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_417", "firstName": "Borce", "lastName": "secaco", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_418", "firstName": "Tane", "lastName": "Petrevski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_419", "firstName": "Orce", "lastName": "Arsov", "phone": "077940947", "cardNumber": "", "notes": "" }, { "id": "csv_420", "firstName": "Sinisa", "lastName": "Petrovski", "phone": "070298208", "cardNumber": "", "notes": "" }, { "id": "csv_421", "firstName": "Tanja", "lastName": "Krstevska", "phone": "075386460", "cardNumber": "", "notes": "" }, { "id": "csv_422", "firstName": "Ivan", "lastName": "Jovcev", "phone": "070686906", "cardNumber": "", "notes": "" }, { "id": "csv_423", "firstName": "Ljupco", "lastName": "Petrov", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_424", "firstName": "Blagoj", "lastName": "Gocovski", "phone": "070356339", "cardNumber": "", "notes": "" }, { "id": "csv_425", "firstName": "Mario", "lastName": "Srcev", "phone": "078401499", "cardNumber": "", "notes": "" }, { "id": "csv_426", "firstName": "Goce", "lastName": "Jovanov", "phone": "078273877", "cardNumber": "", "notes": "" }, { "id": "csv_427", "firstName": "Slavko", "lastName": "Gorgiev", "phone": "071539059", "cardNumber": "", "notes": "" }, { "id": "csv_428", "firstName": "Sara", "lastName": "Ilievska", "phone": "078925987", "cardNumber": "", "notes": "" }, { "id": "csv_429", "firstName": "Filip", "lastName": "Jordanov", "phone": "079254197", "cardNumber": "", "notes": "" }, { "id": "csv_430", "firstName": "Magdalena", "lastName": "Davitkova", "phone": "070345940", "cardNumber": "", "notes": "" }, { "id": "csv_431", "firstName": "Zoran", "lastName": "smilenski", "phone": "071506473", "cardNumber": "", "notes": "" }, { "id": "csv_432", "firstName": "David", "lastName": "Tasevski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_433", "firstName": "Ivo", "lastName": "Ivanovski", "phone": "359886850375", "cardNumber": "", "notes": "" }, { "id": "csv_434", "firstName": "Tanja", "lastName": "Temelkova", "phone": "078615818", "cardNumber": "", "notes": "" }, { "id": "csv_435", "firstName": "Darko", "lastName": "Nadonovski", "phone": "078221933", "cardNumber": "", "notes": "" }, { "id": "csv_436", "firstName": "Angel", "lastName": "Dimitrovski", "phone": "078512700", "cardNumber": "", "notes": "" }, { "id": "csv_437", "firstName": "Cvetan", "lastName": "Nikolovski", "phone": "078661899", "cardNumber": "", "notes": "" }, { "id": "csv_438", "firstName": "Stole", "lastName": "Velkov", "phone": "078420757", "cardNumber": "", "notes": "" }, { "id": "csv_439", "firstName": "Goce", "lastName": "Gosev", "phone": "076713626", "cardNumber": "", "notes": "" }, { "id": "csv_440", "firstName": "Mila", "lastName": "Blazevska", "phone": "070390721", "cardNumber": "", "notes": "" }, { "id": "csv_441", "firstName": "Gabriel", "lastName": "Manevski", "phone": "071602602", "cardNumber": "", "notes": "" }, { "id": "csv_442", "firstName": "Dejan", "lastName": "Ivanovski", "phone": "071217987", "cardNumber": "", "notes": "" }, { "id": "csv_443", "firstName": "Nikola", "lastName": "Mitrovski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_444", "firstName": "Biljana", "lastName": "Ivanovska", "phone": "075292121", "cardNumber": "", "notes": "" }, { "id": "csv_445", "firstName": "Filip", "lastName": "Nikodinovski", "phone": "078226083", "cardNumber": "", "notes": "" }, { "id": "csv_446", "firstName": "Riste", "lastName": "liev", "phone": "078912020", "cardNumber": "", "notes": "" }, { "id": "csv_447", "firstName": "Ali", "lastName": "Ibraimov", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_448", "firstName": "Marjana", "lastName": "Draganova", "phone": "077656667", "cardNumber": "", "notes": "" }, { "id": "csv_449", "firstName": "Kalina", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_450", "firstName": "Zoran", "lastName": "Atanasovski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_451", "firstName": "Miki", "lastName": "Klimper", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_452", "firstName": "Aleksandra", "lastName": "Sandeva", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_453", "firstName": "Uros", "lastName": "Duman", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_454", "firstName": "Vasil", "lastName": "Calev", "phone": "075296943", "cardNumber": "", "notes": "" }, { "id": "csv_455", "firstName": "Biljana", "lastName": "Ivanovska", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_456", "firstName": "Kristijan", "lastName": "Miljanovski", "phone": "075481721", "cardNumber": "", "notes": "" }, { "id": "csv_457", "firstName": "Veles", "lastName": "Angela", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_458", "firstName": "Veles", "lastName": "Teodor Nastovski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_459", "firstName": "Veles", "lastName": "Bojana Naceva", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_460", "firstName": "Veles", "lastName": "David Panzov", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_461", "firstName": "Veles", "lastName": "Gorjan Kostovski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_462", "firstName": "Veles", "lastName": "Zoran Zafirov", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_463", "firstName": "Veles", "lastName": "Zoran Panov", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_464", "firstName": "Tamara", "lastName": "Jovanova", "phone": "077972020", "cardNumber": "", "notes": "" }, { "id": "csv_465", "firstName": "Marjan", "lastName": "Stojancevski", "phone": "075361400", "cardNumber": "", "notes": "" }, { "id": "csv_466", "firstName": "Angel", "lastName": "Mitev", "phone": "071249979", "cardNumber": "", "notes": "" }, { "id": "csv_467", "firstName": "Marko", "lastName": "Matjanovski", "phone": "070829005", "cardNumber": "", "notes": "" }, { "id": "csv_468", "firstName": "Bobi", "lastName": "Jovanovski", "phone": "078569130", "cardNumber": "", "notes": "" }, { "id": "csv_469", "firstName": "Slavce", "lastName": "Andovski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_470", "firstName": "Martin", "lastName": "Pesovski", "phone": "077606454", "cardNumber": "", "notes": "" }, { "id": "csv_471", "firstName": "Ilija", "lastName": "Prodanovski", "phone": "070312713", "cardNumber": "", "notes": "" }, { "id": "csv_472", "firstName": "Viktor", "lastName": "Dimitrovski", "phone": "070349051", "cardNumber": "", "notes": "" }, { "id": "csv_473", "firstName": "Mirce", "lastName": "Enimitev", "phone": "075468253", "cardNumber": "", "notes": "" }, { "id": "csv_474", "firstName": "Aljara", "lastName": "", "phone": "077824882", "cardNumber": "", "notes": "" }, { "id": "csv_475", "firstName": "Darko", "lastName": "Madzovski", "phone": "070400750", "cardNumber": "", "notes": "" }, { "id": "csv_476", "firstName": "Marjana", "lastName": "Draganovska", "phone": "077656667", "cardNumber": "", "notes": "" }, { "id": "csv_477", "firstName": "Mirjana", "lastName": "Cvetkovik", "phone": "077622524", "cardNumber": "", "notes": "" }, { "id": "csv_478", "firstName": "Saso", "lastName": "Mladenovski", "phone": "070541761", "cardNumber": "", "notes": "" }, { "id": "csv_479", "firstName": "Marija", "lastName": "Krstik", "phone": "078908239", "cardNumber": "", "notes": "" }, { "id": "csv_480", "firstName": "Jovan", "lastName": "Tufekciev", "phone": "078943919", "cardNumber": "", "notes": "" }, { "id": "csv_481", "firstName": "Lazar", "lastName": "Kocev", "phone": "075875150", "cardNumber": "", "notes": "" }, { "id": "csv_482", "firstName": "Dimce", "lastName": "Kuzmanov", "phone": "075397899", "cardNumber": "", "notes": "" }, { "id": "csv_483", "firstName": "Slobodan", "lastName": "Nicevski", "phone": "075436883", "cardNumber": "", "notes": "" }, { "id": "csv_484", "firstName": "Zoran", "lastName": "Radevski", "phone": "078459917", "cardNumber": "", "notes": "" }, { "id": "csv_485", "firstName": "Saso", "lastName": "Arsov", "phone": "078223847", "cardNumber": "", "notes": "" }, { "id": "csv_486", "firstName": "Aleksandar", "lastName": "Pejkovski", "phone": "076423950", "cardNumber": "", "notes": "" }, { "id": "csv_487", "firstName": "Vladimir", "lastName": "Nedelkovic", "phone": "070333136", "cardNumber": "", "notes": "" }, { "id": "csv_488", "firstName": "Jovan", "lastName": "Nikolovski", "phone": "077530604", "cardNumber": "", "notes": "" }, { "id": "csv_489", "firstName": "Dejan", "lastName": "Stojanovski", "phone": "078644898", "cardNumber": "", "notes": "" }, { "id": "csv_490", "firstName": "Saso", "lastName": "Dimkovski", "phone": "070594015", "cardNumber": "", "notes": "" }, { "id": "csv_491", "firstName": "Viktor", "lastName": "Micevski", "phone": "077835068", "cardNumber": "", "notes": "" }, { "id": "csv_492", "firstName": "Miroslav", "lastName": "Aleksovski", "phone": "070721948", "cardNumber": "", "notes": "" }, { "id": "csv_493", "firstName": "Nenad", "lastName": "Nikolovski", "phone": "070381387", "cardNumber": "", "notes": "" }, { "id": "csv_494", "firstName": "Evgenija", "lastName": "Ilievska", "phone": "075327707", "cardNumber": "", "notes": "" }, { "id": "csv_495", "firstName": "Irena", "lastName": "Ivanova", "phone": "077554666", "cardNumber": "", "notes": "" }, { "id": "csv_496", "firstName": "Pance", "lastName": "Sokovski", "phone": "076454212", "cardNumber": "", "notes": "" }, { "id": "csv_497", "firstName": "Aden", "lastName": "", "phone": "071810283", "cardNumber": "", "notes": "" }, { "id": "csv_498", "firstName": "Boban", "lastName": "Kijajovski", "phone": "078222425", "cardNumber": "", "notes": "" }, { "id": "csv_499", "firstName": "Anita", "lastName": "", "phone": "070363424", "cardNumber": "", "notes": "" }, { "id": "csv_500", "firstName": "Kosta", "lastName": "Dimcevski", "phone": "075474059", "cardNumber": "", "notes": "" }, { "id": "csv_501", "firstName": "Kristina", "lastName": "Josigovska", "phone": "070805468", "cardNumber": "", "notes": "" }, { "id": "csv_502", "firstName": "Risto", "lastName": "Binovski", "phone": "078657568", "cardNumber": "", "notes": "" }, { "id": "csv_503", "firstName": "Nikola", "lastName": "Georgievski", "phone": "075391967", "cardNumber": "", "notes": "" }, { "id": "csv_504", "firstName": "Biljana", "lastName": "Trajkovska", "phone": "078325358", "cardNumber": "", "notes": "" }, { "id": "csv_505", "firstName": "David", "lastName": "Berkov", "phone": "078217226", "cardNumber": "", "notes": "" }, { "id": "csv_506", "firstName": "Ankica", "lastName": "Vojnevska", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_507", "firstName": "Ljube", "lastName": "Kamcev", "phone": "070820449", "cardNumber": "", "notes": "" }, { "id": "csv_508", "firstName": "Cvetko", "lastName": "Trajkovski", "phone": "075304881", "cardNumber": "", "notes": "" }, { "id": "csv_509", "firstName": "Tose", "lastName": "", "phone": "075945050", "cardNumber": "", "notes": "" }, { "id": "csv_510", "firstName": "Emil", "lastName": "Velickovski", "phone": "077666887", "cardNumber": "", "notes": "" }, { "id": "csv_511", "firstName": "Goran", "lastName": "Todosiev", "phone": "071619763", "cardNumber": "", "notes": "" }, { "id": "csv_512", "firstName": "Kate", "lastName": "Janusevska", "phone": "078326991", "cardNumber": "", "notes": "" }, { "id": "csv_513", "firstName": "Ana", "lastName": "", "phone": "071210625", "cardNumber": "", "notes": "" }, { "id": "csv_514", "firstName": "Zoran", "lastName": "Radojkov", "phone": "078302437", "cardNumber": "", "notes": "" }, { "id": "csv_515", "firstName": "Dime", "lastName": "", "phone": "077898842", "cardNumber": "", "notes": "" }, { "id": "csv_516", "firstName": "Nela", "lastName": "Trajanovska", "phone": "078477617", "cardNumber": "", "notes": "" }, { "id": "csv_517", "firstName": "Ivica", "lastName": "Ilievski", "phone": "071490495", "cardNumber": "", "notes": "" }, { "id": "csv_518", "firstName": "Zlatko", "lastName": "Stojanovski", "phone": "075492598", "cardNumber": "", "notes": "" }, { "id": "csv_519", "firstName": "Goran", "lastName": "Prsevski", "phone": "076273743", "cardNumber": "", "notes": "" }, { "id": "csv_520", "firstName": "Biljana", "lastName": "Mitic", "phone": "075724666", "cardNumber": "", "notes": "" }, { "id": "csv_521", "firstName": "Ivan", "lastName": "Zafirov", "phone": "078497121", "cardNumber": "", "notes": "" }, { "id": "csv_522", "firstName": "Zoki", "lastName": "Kacak", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_523", "firstName": "Zarko", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_524", "firstName": "Andrej", "lastName": "Kocev", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_525", "firstName": "Martina", "lastName": "Stojkova", "phone": "077636176", "cardNumber": "", "notes": "" }, { "id": "csv_526", "firstName": "Jelica", "lastName": "Karakasova", "phone": "076575732", "cardNumber": "", "notes": "" }, { "id": "csv_527", "firstName": "Vera", "lastName": "Levterov", "phone": "073795140", "cardNumber": "", "notes": "" }, { "id": "csv_528", "firstName": "Dusko", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_529", "firstName": "Mise", "lastName": "Todorov", "phone": "077524013", "cardNumber": "", "notes": "" }, { "id": "csv_530", "firstName": "Ljube", "lastName": "Petrov", "phone": "076490019", "cardNumber": "", "notes": "" }, { "id": "csv_531", "firstName": "Jakov", "lastName": "Mladenov", "phone": "070966162", "cardNumber": "", "notes": "" }, { "id": "csv_532", "firstName": "Daniel", "lastName": "Spasovski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_533", "firstName": "Boban", "lastName": "Kiievski", "phone": "078296933", "cardNumber": "", "notes": "" }, { "id": "csv_534", "firstName": "Aleksandar", "lastName": "Lazarov", "phone": "071428099", "cardNumber": "", "notes": "" }, { "id": "csv_535", "firstName": "Macka", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_536", "firstName": "Martin", "lastName": "Pesev", "phone": "078667597", "cardNumber": "", "notes": "" }, { "id": "csv_537", "firstName": "Daniel", "lastName": "Jovancevski", "phone": "071377672", "cardNumber": "", "notes": "" }, { "id": "csv_538", "firstName": "Blagoj", "lastName": "Jancev", "phone": "075379383", "cardNumber": "", "notes": "" }, { "id": "csv_539", "firstName": "Lana", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_540", "firstName": "Mvr", "lastName": "Marko", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_541", "firstName": "Marin", "lastName": "Mvr", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_542", "firstName": "Nina", "lastName": "Ivanov Mvr", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_543", "firstName": "Sara", "lastName": "Stojkovska", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_544", "firstName": "Denicia", "lastName": "Velkov MvR", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_545", "firstName": "Jana", "lastName": "Timonvska Mvr", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_546", "firstName": "Nikola", "lastName": "Mitev Mvr", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_547", "firstName": "Svetlana", "lastName": "Petkovic", "phone": "071241766", "cardNumber": "", "notes": "" }, { "id": "csv_548", "firstName": "Nina", "lastName": "Nanova", "phone": "075366666", "cardNumber": "", "notes": "" }, { "id": "csv_549", "firstName": "Mario", "lastName": "Vinica", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_550", "firstName": "Darko", "lastName": "Gosevski", "phone": "078647441", "cardNumber": "", "notes": "" }, { "id": "csv_551", "firstName": "Nenad", "lastName": "Simonovski", "phone": "071263285", "cardNumber": "", "notes": "" }, { "id": "csv_552", "firstName": "Stefan", "lastName": "Cvetanovski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_553", "firstName": "Kristina", "lastName": "Koceva", "phone": "078388137", "cardNumber": "", "notes": "" }, { "id": "csv_554", "firstName": "Salevski", "lastName": "", "phone": "075235182", "cardNumber": "", "notes": "" }, { "id": "csv_555", "firstName": "Vlatko", "lastName": "uzinka", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_556", "firstName": "Svetle", "lastName": "Sazdovska", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_557", "firstName": "Angel", "lastName": "Jakimovski", "phone": "075452650", "cardNumber": "", "notes": "" }, { "id": "csv_558", "firstName": "Borjan", "lastName": "Milcevski", "phone": "078358345", "cardNumber": "", "notes": "" }, { "id": "csv_559", "firstName": "Emil", "lastName": "Jovcevski", "phone": "070408318", "cardNumber": "", "notes": "" }, { "id": "csv_560", "firstName": "Melani", "lastName": "Stojanova", "phone": "075565503", "cardNumber": "", "notes": "" }, { "id": "csv_561", "firstName": "Aleksandar", "lastName": "Avramovski", "phone": "071273090", "cardNumber": "", "notes": "" }, { "id": "csv_562", "firstName": "Robert", "lastName": "Mitevski", "phone": "075469700", "cardNumber": "", "notes": "" }, { "id": "csv_563", "firstName": "Angelce", "lastName": "Lazarevski", "phone": "072233314", "cardNumber": "", "notes": "" }, { "id": "csv_564", "firstName": "Tomce", "lastName": "Gosev", "phone": "077595921", "cardNumber": "", "notes": "" }, { "id": "csv_565", "firstName": "Gordana", "lastName": "Stankovska", "phone": "077482982", "cardNumber": "", "notes": "" }, { "id": "csv_566", "firstName": "Damjan", "lastName": "Antov", "phone": "079293788", "cardNumber": "", "notes": "" }, { "id": "csv_567", "firstName": "Marija", "lastName": "Lazarevska", "phone": "072233314", "cardNumber": "", "notes": "" }, { "id": "csv_568", "firstName": "Dimitar", "lastName": "Vila Ristov", "phone": "070231774", "cardNumber": "", "notes": "" }, { "id": "csv_569", "firstName": "Sanela", "lastName": "Gorgieva", "phone": "078454943", "cardNumber": "", "notes": "" }, { "id": "csv_570", "firstName": "Bojana", "lastName": "Mitevska", "phone": "077997637", "cardNumber": "", "notes": "" }, { "id": "csv_571", "firstName": "Filip", "lastName": "Dimitrievski", "phone": "077755500", "cardNumber": "", "notes": "" }, { "id": "csv_572", "firstName": "Svetle", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_573", "firstName": "Hristijan", "lastName": "Simonov", "phone": "078203547", "cardNumber": "", "notes": "" }, { "id": "csv_574", "firstName": "Viktorija", "lastName": "Dojcinovska", "phone": "071230450", "cardNumber": "", "notes": "" }, { "id": "csv_575", "firstName": "Jana", "lastName": "Icevska", "phone": "071490074", "cardNumber": "", "notes": "" }, { "id": "csv_576", "firstName": "Viktorija", "lastName": "Andonova", "phone": "076441699", "cardNumber": "", "notes": "" }, { "id": "csv_577", "firstName": "Maksim", "lastName": "Ristovski", "phone": "075761008", "cardNumber": "", "notes": "" }, { "id": "csv_578", "firstName": "Mirjanco", "lastName": "Serafimovski", "phone": "071744131", "cardNumber": "", "notes": "" }, { "id": "csv_579", "firstName": "Stefi", "lastName": "", "phone": "078944001", "cardNumber": "", "notes": "" }, { "id": "csv_580", "firstName": "Kosta", "lastName": "Angelkovski", "phone": "078344155", "cardNumber": "", "notes": "" }, { "id": "csv_581", "firstName": "Marija", "lastName": "Penov", "phone": "070437153", "cardNumber": "", "notes": "" }, { "id": "csv_582", "firstName": "Krste", "lastName": "Angelov", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_583", "firstName": "Mite", "lastName": "Gorgiev", "phone": "070715865", "cardNumber": "", "notes": "" }, { "id": "csv_584", "firstName": "Igor", "lastName": "Zafirovski", "phone": "070466451", "cardNumber": "", "notes": "" }, { "id": "csv_585", "firstName": "Dejan", "lastName": "Denkovski", "phone": "070253835", "cardNumber": "", "notes": "" }, { "id": "csv_586", "firstName": "Bojan", "lastName": "Avramovski", "phone": "070245585", "cardNumber": "", "notes": "" }, { "id": "csv_587", "firstName": "Dimitar", "lastName": "Hristov", "phone": "077902223", "cardNumber": "", "notes": "" }, { "id": "csv_588", "firstName": "Simona", "lastName": "Stojcevska", "phone": "076231407", "cardNumber": "", "notes": "" }, { "id": "csv_589", "firstName": "Ljupco", "lastName": "Sofraniesvki", "phone": "077615598", "cardNumber": "", "notes": "" }, { "id": "csv_590", "firstName": "Marjan", "lastName": "Jovanovski", "phone": "078219771", "cardNumber": "", "notes": "" }, { "id": "csv_591", "firstName": "Vesna", "lastName": "Zezova", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_592", "firstName": "Blagojco", "lastName": "Dimitrovski", "phone": "070219063", "cardNumber": "", "notes": "" }, { "id": "csv_593", "firstName": "Dimitri", "lastName": "mvr", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_594", "firstName": "Marko", "lastName": "Kostov", "phone": "072247360", "cardNumber": "", "notes": "" }, { "id": "csv_595", "firstName": "Anita", "lastName": "Dimitrova", "phone": "071812085", "cardNumber": "", "notes": "" }, { "id": "csv_596", "firstName": "Vladimir", "lastName": "Blazevski", "phone": "070269707", "cardNumber": "", "notes": "" }, { "id": "csv_597", "firstName": "Goce", "lastName": "Sokolov", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_598", "firstName": "Aleksandar", "lastName": "Miladinov", "phone": "078447686", "cardNumber": "", "notes": "" }, { "id": "csv_599", "firstName": "Boris", "lastName": "Takovski", "phone": "072249472", "cardNumber": "", "notes": "" }, { "id": "csv_600", "firstName": "Tea", "lastName": "", "phone": "071351238", "cardNumber": "", "notes": "" }, { "id": "csv_601", "firstName": "Vlatko", "lastName": "Arsovski", "phone": "071844500", "cardNumber": "", "notes": "" }, { "id": "csv_602", "firstName": "Kalin", "lastName": "Vidoevski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_603", "firstName": "Darija", "lastName": "Jovanova", "phone": "070397420", "cardNumber": "", "notes": "" }, { "id": "csv_604", "firstName": "Ana", "lastName": "Vukarova", "phone": "077392063", "cardNumber": "", "notes": "" }, { "id": "csv_605", "firstName": "Elena", "lastName": "Karapiliev", "phone": "077704186", "cardNumber": "", "notes": "" }, { "id": "csv_606", "firstName": "Natasa", "lastName": "Spasovska", "phone": "070256569", "cardNumber": "", "notes": "" }, { "id": "csv_607", "firstName": "Neda", "lastName": "Jovanovska Krstevska", "phone": "070308281", "cardNumber": "", "notes": "" }, { "id": "csv_608", "firstName": "Tamara", "lastName": "Velinovska", "phone": "070721548", "cardNumber": "", "notes": "" }, { "id": "csv_609", "firstName": "Draganco", "lastName": "Stojcevski", "phone": "077911399", "cardNumber": "", "notes": "" }, { "id": "csv_610", "firstName": "Tale", "lastName": "Dimov", "phone": "078746508", "cardNumber": "", "notes": "" }, { "id": "csv_611", "firstName": "Toso", "lastName": "Vinica", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_612", "firstName": "Katerina", "lastName": "Rustekova", "phone": "075414161", "cardNumber": "", "notes": "" }, { "id": "csv_613", "firstName": "Sara", "lastName": "Simova", "phone": "078596307", "cardNumber": "", "notes": "" }, { "id": "csv_614", "firstName": "Nenad", "lastName": "", "phone": "078298855", "cardNumber": "", "notes": "" }, { "id": "csv_615", "firstName": "Mehad", "lastName": "Semini", "phone": "077804803", "cardNumber": "", "notes": "" }, { "id": "csv_616", "firstName": "Antonio", "lastName": "Antoniev", "phone": "070477767", "cardNumber": "", "notes": "" }, { "id": "csv_617", "firstName": "Baze", "lastName": "i Jovana", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_618", "firstName": "Borjan", "lastName": "Jovanovski", "phone": "070397420", "cardNumber": "", "notes": "" }, { "id": "csv_619", "firstName": "Pero", "lastName": "Dackinov", "phone": "078361700", "cardNumber": "", "notes": "" }, { "id": "csv_620", "firstName": "Sasko", "lastName": "Petrovski", "phone": "0716663118", "cardNumber": "", "notes": "" }, { "id": "csv_621", "firstName": "Ilija", "lastName": "Ristov", "phone": "070451013", "cardNumber": "", "notes": "" }, { "id": "csv_622", "firstName": "Aleksandar", "lastName": "Ilkov", "phone": "078818053", "cardNumber": "", "notes": "" }, { "id": "csv_623", "firstName": "Ivan", "lastName": "Donev", "phone": "075542971", "cardNumber": "", "notes": "" }, { "id": "csv_624", "firstName": "Lencka", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_625", "firstName": "Bobi", "lastName": "", "phone": "077842968", "cardNumber": "", "notes": "" }, { "id": "csv_626", "firstName": "Ivan", "lastName": "Naskovski", "phone": "075422031", "cardNumber": "", "notes": "" }, { "id": "csv_627", "firstName": "Saso", "lastName": "Kostevski", "phone": "073825852", "cardNumber": "", "notes": "" }, { "id": "csv_628", "firstName": "Darko", "lastName": "Dimov", "phone": "077895777", "cardNumber": "", "notes": "" }, { "id": "csv_629", "firstName": "Vojkan", "lastName": "Kocevski", "phone": "071285228", "cardNumber": "", "notes": "" }, { "id": "csv_630", "firstName": "Sanja", "lastName": "Milcevska", "phone": "077557767", "cardNumber": "", "notes": "" }, { "id": "csv_631", "firstName": "Bisera", "lastName": "Dimkovska", "phone": "070815302", "cardNumber": "", "notes": "" }, { "id": "csv_632", "firstName": "Simona", "lastName": "Janevska", "phone": "078479181", "cardNumber": "", "notes": "" }, { "id": "csv_633", "firstName": "Sharo", "lastName": "zletovo", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_634", "firstName": "Mile", "lastName": "Matkov", "phone": "078308125", "cardNumber": "", "notes": "" }, { "id": "csv_635", "firstName": "Donce", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_636", "firstName": "Dejan", "lastName": "Veljanovski", "phone": "078251275", "cardNumber": "", "notes": "" }, { "id": "csv_637", "firstName": "Jovan", "lastName": "Adziovski", "phone": "072211088", "cardNumber": "", "notes": "" }, { "id": "csv_638", "firstName": "Ivan", "lastName": "Mihajlovski", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_639", "firstName": "Branislav", "lastName": "Gerasov", "phone": "074204408", "cardNumber": "", "notes": "" }, { "id": "csv_640", "firstName": "Goce", "lastName": "Eftimov", "phone": "078322150", "cardNumber": "", "notes": "" }, { "id": "csv_641", "firstName": "Aleksandar", "lastName": "Kuzmanovski", "phone": "070474858", "cardNumber": "", "notes": "" }, { "id": "csv_642", "firstName": "Sinisa", "lastName": "Stefanovic", "phone": "071353966", "cardNumber": "", "notes": "" }, { "id": "csv_643", "firstName": "Milica", "lastName": "Jankovik", "phone": "076500449", "cardNumber": "", "notes": "" }, { "id": "csv_644", "firstName": "Marijan", "lastName": "Krstev", "phone": "078223352", "cardNumber": "", "notes": "" }, { "id": "csv_645", "firstName": "Zoran", "lastName": "Kuzmanovski", "phone": "078454810", "cardNumber": "", "notes": "" }, { "id": "csv_646", "firstName": "Evas", "lastName": "Sulijman", "phone": "078428058", "cardNumber": "", "notes": "" }, { "id": "csv_647", "firstName": "Senes", "lastName": "Memed", "phone": "075511926", "cardNumber": "", "notes": "" }, { "id": "csv_648", "firstName": "Ljupce", "lastName": "Stoimenov", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_649", "firstName": "Darko", "lastName": "Velinovski", "phone": "078431232", "cardNumber": "", "notes": "" }, { "id": "csv_650", "firstName": "Tino", "lastName": "- sojic", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_651", "firstName": "ski", "lastName": "nadja", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_652", "firstName": "Dragan", "lastName": "Antovski", "phone": "078533950", "cardNumber": "", "notes": "" }, { "id": "csv_653", "firstName": "Deni", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_654", "firstName": "Milkica", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_655", "firstName": "Filip", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_656", "firstName": "Misko", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_657", "firstName": "Zivka", "lastName": "Efremova", "phone": "075337817", "cardNumber": "", "notes": "" }, { "id": "csv_658", "firstName": "Teodosij", "lastName": "", "phone": "077709078", "cardNumber": "", "notes": "" }, { "id": "csv_659", "firstName": "Aco", "lastName": "Nikolovski", "phone": "072212511", "cardNumber": "", "notes": "" }, { "id": "csv_660", "firstName": "Simona", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_661", "firstName": "Dimitar", "lastName": "Dimkovski", "phone": "078304676", "cardNumber": "", "notes": "" }, { "id": "csv_662", "firstName": "Kalina", "lastName": "Nikolovska", "phone": "071461287", "cardNumber": "", "notes": "" }, { "id": "csv_663", "firstName": "Tale", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_664", "firstName": "Vasko", "lastName": "Pilicev", "phone": "070615566", "cardNumber": "", "notes": "" }, { "id": "csv_665", "firstName": "Maja", "lastName": "Spasovska", "phone": "078211034", "cardNumber": "", "notes": "" }, { "id": "csv_666", "firstName": "Martin", "lastName": "Mladenovski", "phone": "070294542", "cardNumber": "", "notes": "" }, { "id": "csv_667", "firstName": "Slagana", "lastName": "Atanasovska", "phone": "078339085", "cardNumber": "", "notes": "" }, { "id": "csv_668", "firstName": "Vanco", "lastName": "Jovanovski", "phone": "078218850", "cardNumber": "", "notes": "" }, { "id": "csv_669", "firstName": "Branislav", "lastName": "", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_670", "firstName": "Martin", "lastName": "Dusanov", "phone": "078313217", "cardNumber": "", "notes": "" }, { "id": "csv_671", "firstName": "Mile", "lastName": "tref", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_672", "firstName": "Marija", "lastName": "Doneva", "phone": "070310131", "cardNumber": "", "notes": "" }, { "id": "csv_673", "firstName": "Sinisa", "lastName": "Bozinovski", "phone": "071219745", "cardNumber": "", "notes": "" }, { "id": "csv_674", "firstName": "LJupce", "lastName": "", "phone": "075372845", "cardNumber": "", "notes": "" }, { "id": "csv_675", "firstName": "Gorgi", "lastName": "Pendov", "phone": "078505083", "cardNumber": "", "notes": "" }, { "id": "csv_676", "firstName": "Goce", "lastName": "advokat", "phone": "", "cardNumber": "", "notes": "" }, { "id": "csv_677", "firstName": "Nada", "lastName": "Nikic", "phone": "078326528", "cardNumber": "", "notes": "" }, { "id": "csv_678", "firstName": "Jovan", "lastName": "Stojanov", "phone": "077590288", "cardNumber": "", "notes": "" }, { "id": "csv_679", "firstName": "Adrijana", "lastName": "Spasovska", "phone": "070271380", "cardNumber": "", "notes": "" }, { "id": "csv_680", "firstName": "Ivan", "lastName": "Pavlov", "phone": "070487196", "cardNumber": "", "notes": "" }, { "id": "csv_681", "firstName": "Boban", "lastName": "Georgiev", "phone": "078212", "cardNumber": "", "notes": "" }];
-
 async function initApp() {
   await loadFromStorage();
-  if (!db.isInitialized && db.equipment.length === 0 && db.clients.length === 0 && (!db.rentals || db.rentals.length === 0)) {
-    seedInitialStock();
-    db.isInitialized = true;
-    await saveToStorage();
-  }
+  prepareData();
+  await saveToStorage();
 
-  // Automatically import CSV clients on first load into database
-  if (!db.collectedCsvClientsImported) {
-    if (!Array.isArray(db.clients)) db.clients = [];
-    const existingKeys = new Set(
-      db.clients.map(c => ((c.firstName || '') + ' ' + (c.lastName || '') + '|' + (c.phone || '')).toLowerCase().trim())
-    );
-    COLLECTED_CSV_CLIENTS.forEach(sc => {
-      const key = ((sc.firstName || '') + ' ' + (sc.lastName || '') + '|' + (sc.phone || '')).toLowerCase().trim();
-      if (!existingKeys.has(key)) {
-        db.clients.push({
-          id: sc.id,
-          firstName: sc.firstName,
-          lastName: sc.lastName,
-          phone: sc.phone,
-          cardNumber: '',
-          notes: '',
-          createdAt: Date.now()
-        });
-        existingKeys.add(key);
-      }
-    });
-    db.collectedCsvClientsImported = true;
-    await saveToStorage();
+  await setupTheme();
+  setupCategoryChips();
+  setupSettingsPrices();
+  renderDashboard();
+  if (!liveCounterInterval) {
+    liveCounterInterval = setInterval(updateLiveCounters, 1000);
+  }
+  if (await resolveStorageMode() === 'server') watchOtherWindows();
+}
+
+// Ги дополнува податоците што недостасуваат (прв старт, стара верзија или вратен бекап)
+function prepareData() {
+  if (!db.isInitialized && db.equipment.length === 0 && db.clients.length === 0 && db.rentals.length === 0) {
+    seedInitialStock();
   }
 
   // Ensure currency is set to Macedonian Denar (MKD) and all category prices exist
   if (!db.settings) db.settings = {};
   if (!db.settings.prices) db.settings.prices = {};
-  let settingsChanged = false;
   for (const [k, defPrice] of Object.entries(DEFAULT_PRICES)) {
     if (db.settings.prices[k] === undefined || db.settings.prices[k] === null) {
       db.settings.prices[k] = defPrice;
-      settingsChanged = true;
     }
   }
   if (!db.settings.closingTime) {
     db.settings.closingTime = '17:00';
-    settingsChanged = true;
   }
   if (db.settings.currency !== 'MKD') {
     db.settings.currency = 'MKD';
     if (db.settings.prices.skis === 1.0 || db.settings.prices.skis === 1) {
       db.settings.prices = { ...DEFAULT_PRICES };
     }
-    settingsChanged = true;
   }
 
   // Migrate legacy coded equipment items into plain per-category piece counts
-  let migratedEq = false;
   if (Array.isArray(db.equipment) && db.equipment.some(e => e.code || e.totalQty === undefined)) {
     const grouped = {};
     for (const e of db.equipment) {
@@ -482,7 +541,6 @@ async function initApp() {
       }
     }
     db.equipment = Object.values(grouped);
-    migratedEq = true;
   } else if (Array.isArray(db.equipment) && db.equipment.length > 0) {
     // Ensure newly added categories (e.g. set, suit) exist in equipment inventory
     for (const [key, defPrice] of Object.entries(DEFAULT_PRICES)) {
@@ -497,81 +555,108 @@ async function initApp() {
           timesRentedCount: 0,
           notes: ''
         });
-        migratedEq = true;
       }
     }
   }
 
-  if (settingsChanged || migratedEq) {
-    await saveToStorage();
+  // Цената од ОПРЕМА е онаа што се наплаќа, па истата треба да се гледа и во Поставки
+  for (const e of db.equipment) {
+    if (CATEGORIES[e.category] && typeof e.pricePerDay === 'number') db.settings.prices[e.category] = e.pricePerDay;
   }
+  syncRentedCounts();
+}
 
-  await setupTheme();
-  setupCategoryChips();
-  setupSettingsPrices();
-  renderDashboard();
-  if (!liveCounterInterval) {
-    liveCounterInterval = setInterval(updateLiveCounters, 1000);
+// Бројот на изнајмени парчиња секогаш се пресметува од активните изнајмувања, за да не може да се разликува
+function syncRentedCounts() {
+  const out = {};
+  for (const r of db.rentals) {
+    if (r.status === 'completed') continue;
+    for (const item of r.items || []) {
+      const left = item.returned ? 0 : Math.max(0, (item.quantity || 1) - (item.returnedQuantity || 0));
+      out[item.category] = (out[item.category] || 0) + left;
+    }
+  }
+  for (const e of db.equipment) {
+    e.rentedQty = out[e.category] || 0;
+    delete out[e.category];
   }
 }
 
 async function saveToStorage(notifySuccess = false, successMsg = '') {
-  try {
-    const data = JSON.parse(JSON.stringify(db));
-    const ok = await idbSet(STORAGE_KEY, data);
-    if (ok === false) {
-      return false;
+  const ok = await enqueue(async () => {
+    if (await resolveStorageMode() === 'browser') {
+      return localBrowserSet(STORAGE_KEY, JSON.parse(JSON.stringify(db)));
     }
-    if (notifySuccess && successMsg) {
-      showToast(successMsg, 'success');
+    return sendChanges();
+  });
+  if (ok && notifySuccess && successMsg) showToast(successMsg, 'success');
+  return ok;
+}
+
+// Ги вчитува податоците. Ако базата не е достапна, чека: апликацијата никогаш не продолжува
+// со празни податоци, за да не ги презапише вистинските.
+async function loadFromStorage() {
+  const isBrowserMode = await resolveStorageMode() === 'browser';
+  // Го моли прелистувачот да не ги брише податоците кога му снемува простор
+  if (isBrowserMode && navigator.storage?.persist) navigator.storage.persist().catch(() => { });
+  for (; ;) {
+    try {
+      if (isBrowserMode) {
+        const data = await localBrowserGet(STORAGE_KEY);
+        if (data) useState(SkiShared.normalizeState({ clients: [], equipment: [], rentals: [], ...data }));
+        showStatusBanner(null);
+        return;
+      }
+      await moveOldBrowserData();
+      const { revision, state, notice } = await callServer('/api/state');
+      savedRevision = revision;
+      if (state) {
+        savedSnapshot = SkiShared.takeSnapshot(state);
+        useState(state);
+      }
+      showStatusBanner(null);
+      if (notice) showToast(notice, 'error', 0);
+      return;
+    } catch (e) {
+      console.error('[load]', e);
+      showStatusBanner('⚠️ Апликацијата не може да ги вчита податоците. '
+        + (isBrowserMode ? '' : 'Проверете дали е отворен прозорецот „Ski Nadja Rental“ (START). ')
+        + 'Се обидувам повторно...');
+      await new Promise(resolve => setTimeout(resolve, 2000));
     }
-    return true;
-  } catch (e) {
-    console.error('Error saving to server:', e);
-    showToast('Грешка при зачувување на податоците: ' + (e.message || e), 'error');
-    return false;
   }
 }
 
-async function loadFromStorage() {
-  try {
-    let data = await idbGet(STORAGE_KEY);
-    if (!data) {
-      try {
-        const ls = localStorage.getItem(STORAGE_KEY);
-        if (ls) {
-          data = JSON.parse(ls);
-          if (data) {
-            await idbSet(STORAGE_KEY, data);
-            localStorage.removeItem(STORAGE_KEY);
-          }
-        }
-      } catch (_) { }
-    }
-    if (data) {
-      const defaultSettings = db.settings || {};
-      const defaultPrices = defaultSettings.prices || { skis: 300, board: 300, sled: 200, poles: 100, boots: 200, helmet: 150, goggles: 100, gloves: 100 };
-      db = { ...db, ...data };
-      db.clients = Array.isArray(db.clients) ? db.clients : [];
-      db.equipment = Array.isArray(db.equipment) ? db.equipment : [];
-      db.rentals = Array.isArray(db.rentals) ? db.rentals : [];
-      db.settings = {
-        ...defaultSettings,
-        ...(data.settings || {}),
-        prices: {
-          ...defaultPrices,
-          ...((data.settings && data.settings.prices) || {})
-        }
-      };
-    }
-  } catch (e) {
-    console.error('Error loading from server:', e);
-    showToast('Грешка при вчитување на податоците од серверот: ' + (e.message || e), 'error');
-  }
+function useState(state) {
+  db = {
+    ...state,
+    settings: { ...db.settings, ...state.settings, prices: { ...DEFAULT_PRICES, ...(state.settings || {}).prices } }
+  };
 }
 
 function getCurrencySymbol() {
   return db.settings.currency === 'MKD' ? ' ден.' : ' €';
+}
+
+const VIEW_RENDERERS = {
+  dashboard: () => renderDashboard(),
+  rentals: () => renderRentalsTable(),
+  equipment: () => renderEquipmentTable(),
+  clients: () => renderClientsTable(),
+  payments: () => (currentPaymentsTab === 'list' ? renderPaymentsTable() : generateReport()),
+  settings: () => setupSettingsPrices()
+};
+
+function isViewVisible(viewName) {
+  const el = document.getElementById('view-' + viewName);
+  return Boolean(el) && el.style.display !== 'none';
+}
+
+function renderCurrentView() {
+  // Не ја освежува страницата додека некој пишува во неа
+  const typing = document.activeElement && document.activeElement.closest('#view-settings input');
+  const current = Object.keys(VIEW_RENDERERS).find(isViewVisible);
+  if (current && !typing) VIEW_RENDERERS[current]();
 }
 
 function navigateTo(viewName) {
@@ -588,14 +673,7 @@ function navigateTo(viewName) {
   const deskBtn = document.getElementById('desk-nav-' + viewName);
   if (deskBtn) deskBtn.classList.add('active');
 
-  if (viewName === 'dashboard') renderDashboard();
-  if (viewName === 'rentals') renderRentalsTable();
-  if (viewName === 'equipment') renderEquipmentTable();
-  if (viewName === 'clients') renderClientsTable();
-  if (viewName === 'payments') {
-    if (currentPaymentsTab === 'list') renderPaymentsTable();
-    else generateReport();
-  }
+  if (VIEW_RENDERERS[viewName]) VIEW_RENDERERS[viewName]();
 
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -606,20 +684,6 @@ async function setupTheme() {
 
 function seedInitialStock() {
   db.isInitialized = true;
-  db.collectedCsvClientsImported = true;
-  db.clients = [
-    { id: 'c1', firstName: 'Александар', lastName: 'Петров', phone: '070123456', cardNumber: '', notes: '', createdAt: Date.now() - 86400000 },
-    { id: 'c2', firstName: 'Марија', lastName: 'Иванова', phone: '071987654', cardNumber: '', notes: '', createdAt: Date.now() - 43200000 },
-    ...COLLECTED_CSV_CLIENTS.map(sc => ({
-      id: sc.id,
-      firstName: sc.firstName,
-      lastName: sc.lastName,
-      phone: sc.phone,
-      cardNumber: '',
-      notes: '',
-      createdAt: Date.now()
-    }))
-  ];
   const defaultQtyMap = {
     skis: 25, board: 12, sled: 10, poles: 25, boots: 30,
     helmet: 20, goggles: 15, gloves: 15, set: 15, suit: 12
@@ -635,40 +699,6 @@ function seedInitialStock() {
     timesRentedCount: 0,
     notes: ''
   }));
-
-  const startTime = Date.now() - 7200000;
-  const expectedTime = new Date();
-  expectedTime.setHours(17, 0, 0, 0);
-
-  db.rentals = [
-    {
-      id: 'r_1001',
-      rentalNumber: 1001,
-      clientId: 'c1',
-      clientSnapshot: { firstName: 'Александар', lastName: 'Петров', phone: '070123456', cardNumber: '' },
-      rentalCard: '',
-      startTime: startTime,
-      expectedReturnTime: expectedTime.getTime(),
-      actualReturnTime: null,
-      status: 'active',
-      totalAmount: 600,
-      isPaid: true,
-      paidAt: startTime,
-      paymentMethod: 'cash',
-      notes: 'Ски комплет',
-      items: [
-        { category: 'skis', quantity: 1, returnedQuantity: 0, dailyRate: 300, returned: false, returnedAt: null },
-        { category: 'boots', quantity: 1, returnedQuantity: 0, dailyRate: 200, returned: false, returnedAt: null },
-        { category: 'poles', quantity: 1, returnedQuantity: 0, dailyRate: 100, returned: false, returnedAt: null }
-      ]
-    }
-  ];
-
-  db.equipment.find(e => e.category === 'skis').rentedQty = 1;
-  db.equipment.find(e => e.category === 'boots').rentedQty = 1;
-  db.equipment.find(e => e.category === 'poles').rentedQty = 1;
-
-  saveToStorage();
 }
 
 function formatDuration(ms) {
@@ -691,7 +721,7 @@ function calculateDaysBetween(startDate, endDate) {
   d1.setHours(0, 0, 0, 0);
   d2.setHours(0, 0, 0, 0);
   const diffTime = d2 - d1;
-  const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+  const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
   return Math.max(1, diffDays + 1);
 }
 
@@ -746,10 +776,10 @@ function buildRentalCardHtml(r, now, cardClass = 'rental-card') {
   const expDate = r.expectedReturnTime ? new Date(r.expectedReturnTime) : null;
   const expFormatted = expDate ? `${expDate.getHours().toString().padStart(2, '0')}:${expDate.getMinutes().toString().padStart(2, '0')}` : '';
   // Форматирање само на датумот за очекувано враќање (без час) за приказ во rental-timer десно
-  const expDateOnlyStr = expDate ? expDate.toLocaleDateString('mk-MK') : '';
+  const expDateOnlyStr = expDate ? formatDate(expDate) : '';
   const durationMs = isCompleted ? ((r.actualReturnTime || now) - r.startTime) : (now - r.startTime);
   const returnedDateStr = r.actualReturnTime
-    ? `${new Date(r.actualReturnTime).toLocaleDateString('mk-MK')} ${new Date(r.actualReturnTime).getHours().toString().padStart(2, '0')}:${new Date(r.actualReturnTime).getMinutes().toString().padStart(2, '0')}`
+    ? `${formatDate(r.actualReturnTime)} ${new Date(r.actualReturnTime).getHours().toString().padStart(2, '0')}:${new Date(r.actualReturnTime).getMinutes().toString().padStart(2, '0')}`
     : '';
   // Проверува дали изнајмувањето има нови картички/коментари по парче (за да се сочува legacy r.rentalCard само кај стари записи)
   const hasPerPieceNotes = (r.items || []).some(item => getItemPieceNotes(item).length > 0);
@@ -1024,6 +1054,7 @@ function switchRentalsTab(tab) {
 }
 
 function renderRentalsTable() {
+  if (!isViewVisible('rentals')) return; // се исцртува кога ќе се отвори
   const query = (document.getElementById('rentals-search')?.value || '').trim();
   const payFilter = document.getElementById('rentals-pay-filter')?.value || 'all';
 
@@ -1066,10 +1097,10 @@ function renderRentalsTable() {
       const isCompleted = r.status === 'completed';
       const isOverdue = !isCompleted && r.expectedReturnTime && now > r.expectedReturnTime;
       const start = new Date(r.startTime);
-      const startDateOnly = start.toLocaleDateString('mk-MK');
+      const startDateOnly = formatDate(start);
       const startTimeOnly = `${start.getHours().toString().padStart(2, '0')}:${start.getMinutes().toString().padStart(2, '0')}`;
       const durationStr = r.actualReturnTime ? formatDuration(r.actualReturnTime - r.startTime) : formatDuration(now - r.startTime);
-      const expectedDateStr = r.expectedReturnTime ? new Date(r.expectedReturnTime).toLocaleDateString('mk-MK') : '-';
+      const expectedDateStr = r.expectedReturnTime ? formatDate(r.expectedReturnTime) : '-';
       const hasPerPieceNotes = (r.items || []).some(i => getItemPieceNotes(i).length > 0);
 
       // Гради посебен ред (rentals-gear-row) за СЕКОЕ изнајмено парче опрема (без 1x/2x префикс),
@@ -1142,6 +1173,7 @@ function renderRentalsTable() {
 // EQUIPMENT VIEW (Plain Piece Counts per Category)
 // ==========================================
 function renderEquipmentTable() {
+  if (!isViewVisible('equipment')) return;
   const query = (document.getElementById('equip-search')?.value || '').trim();
   const statusFilter = document.getElementById('equip-status-filter')?.value || 'all';
 
@@ -1352,6 +1384,8 @@ function saveEquipmentItem() {
     }
   }
 
+  db.settings.prices[category] = finalPrice;
+  syncRentedCounts();
   saveToStorage();
   closeModal('modal-equipment');
   renderEquipmentTable();
@@ -1403,6 +1437,7 @@ function goToClientsPage(page) {
 }
 
 function renderClientsTable() {
+  if (!isViewVisible('clients')) return;
   const query = (document.getElementById('clients-search')?.value || '').trim();
 
   // Reset to page 1 if search query changed
@@ -1452,11 +1487,11 @@ function renderClientsTable() {
           <div class="data-card-header">
             <div>
               <strong style="font-size:1.05rem; color:var(--primary); cursor:pointer;" onclick="openClientDetailsModal('${c.id}')">
-                ${c.firstName} ${c.lastName}
+                ${escapeHtml(c.firstName)} ${escapeHtml(c.lastName)}
               </strong>
-              <div style="font-size:0.85rem; color:var(--text); margin-top:0.15rem;">📞 ${c.phone}</div>
+              <div style="font-size:0.85rem; color:var(--text); margin-top:0.15rem;">📞 ${escapeHtml(c.phone)}</div>
             </div>
-            ${c.cardNumber ? `<span class="badge badge-primary">💳 ${c.cardNumber}</span>` : ''}
+            ${c.cardNumber ? `<span class="badge badge-primary">💳 ${escapeHtml(c.cardNumber)}</span>` : ''}
           </div>
 
           <div class="data-card-row">
@@ -1489,12 +1524,12 @@ function renderClientsTable() {
 
       return `
         <tr>
-          <td><strong style="cursor:pointer; color:var(--primary);" onclick="openClientDetailsModal('${c.id}')">${c.firstName} ${c.lastName}</strong></td>
-          <td><strong>${c.phone}</strong></td>
-          <td>${c.cardNumber || '-'}</td>
+          <td><strong style="cursor:pointer; color:var(--primary);" onclick="openClientDetailsModal('${c.id}')">${escapeHtml(c.firstName)} ${escapeHtml(c.lastName)}</strong></td>
+          <td><strong>${escapeHtml(c.phone)}</strong></td>
+          <td>${escapeHtml(c.cardNumber || '-')}</td>
           <td><span class="badge badge-gray">${clientRentals.length}</span></td>
           <td>${activeHtml}</td>
-          <td><span style="font-size:0.8rem; color:var(--text-muted);">${c.notes || '-'}</span></td>
+          <td><span style="font-size:0.8rem; color:var(--text-muted);">${escapeHtml(c.notes || '-')}</span></td>
           <td>
             <div style="display:flex; gap:0.3rem;">
               <button class="btn btn-secondary btn-sm" onclick="openClientDetailsModal('${c.id}')">📜</button>
@@ -1692,10 +1727,10 @@ function openClientDetailsModal(clientId) {
       <div style="background:var(--bg); padding:0.5rem; border-radius:var(--radius-sm); font-size:0.8rem; display:flex; justify-content:space-between; gap:0.5rem;">
         <div>
           <div style="display:flex; align-items:center; flex-wrap:wrap; gap:0.35rem;">
-            <strong>${new Date(r.startTime).toLocaleDateString('mk-MK')}</strong>
+            <strong>${formatDate(r.startTime)}</strong>
             ${r.rentalCard ? `<span class="badge badge-primary">🏷️ ${escapeHtml(r.rentalCard)}</span>` : ''}
           </div>
-          <div style="color:var(--text-muted);">${(r.items || []).map(i => formatRentalItemLabel(i)).join(', ')}</div>
+          <div style="color:var(--text-muted);">${(r.items || []).map(i => escapeHtml(formatRentalItemLabel(i))).join(', ')}</div>
           ${r.notes ? `<div style="margin-top:0.2rem; font-size:0.78rem; font-weight:700; color:var(--color-red);">Забелешка: ${escapeHtml(r.notes)}</div>` : ''}
         </div>
         <div style="text-align:right;">
@@ -2221,7 +2256,7 @@ function searchRentalClients() {
         <div>
           <strong>${escapeHtml(c.firstName)} ${escapeHtml(c.lastName)}</strong> ${c.phone ? `<span style="font-size:0.8rem;">(${escapeHtml(c.phone)})</span>` : ''}
         </div>
-        ${c.cardNumber ? `<span class="badge badge-primary">💳 ${c.cardNumber}</span>` : ''}
+        ${c.cardNumber ? `<span class="badge badge-primary">💳 ${escapeHtml(c.cardNumber)}</span>` : ''}
       </div>
     `).join('');
   }
@@ -2485,6 +2520,10 @@ function confirmSaveNewRental() {
   const isPaid = document.getElementById('nr-pay-status').value === 'paid';
   const paymentMethod = isPaid ? document.getElementById('nr-pay-method').value : null;
   const notes = document.getElementById('nr-notes').value.trim();
+  if (isNaN(startTime) || isNaN(expectedTime)) {
+    showToast('Внесете датум и време на изнајмување и враќање!', 'error');
+    return;
+  }
 
   const rentalNum = getNextDailyRentalNumber(startTime);
   const rentalId = 'r_' + Date.now();
@@ -2600,7 +2639,7 @@ function openReturnModal(rentalId) {
   }).join('');
 
   document.getElementById('ret-final-amount').textContent = rental.totalAmount.toFixed(1) + getCurrencySymbol();
-  document.getElementById('ret-pay-status').value = rental.isPaid ? 'paid_cash' : 'unpaid';
+  document.getElementById('ret-pay-status').value = !rental.isPaid ? 'unpaid' : (rental.paymentMethod === 'card' ? 'paid_card' : 'paid_cash');
 
   const unpaidWarning = document.getElementById('ret-unpaid-warning');
   if (unpaidWarning) {
@@ -2673,17 +2712,10 @@ function confirmReturnRental() {
   if (allReturned) rental.actualReturnTime = now;
 
   const payStatus = document.getElementById('ret-pay-status').value;
-  if (payStatus === 'paid_cash') {
-    rental.isPaid = true;
-    rental.paidAt = now;
-    rental.paymentMethod = 'cash';
-  } else if (payStatus === 'paid_card') {
-    rental.isPaid = true;
-    rental.paidAt = now;
-    rental.paymentMethod = 'card';
-  } else {
-    rental.isPaid = false;
-  }
+  rental.isPaid = payStatus !== 'unpaid';
+  // Веќе платено изнајмување го задржува денот на наплата, за прометот да остане во вистинскиот ден
+  rental.paidAt = rental.isPaid ? (rental.paidAt || now) : null;
+  rental.paymentMethod = rental.isPaid ? (payStatus === 'paid_card' ? 'card' : 'cash') : null;
 
   saveToStorage();
   closeModal('modal-return-rental');
@@ -2724,6 +2756,7 @@ function switchPaymentsTab(tab) {
 }
 
 function renderPaymentsTable() {
+  if (!isViewVisible('payments')) return;
   const filter = document.getElementById('pay-filter-status')?.value || 'all';
 
   let list = (db.rentals || []).filter(r => {
@@ -2787,7 +2820,7 @@ function renderPaymentsTable() {
           ${r.notes ? `<div style="font-size:0.78rem; font-weight:700; color:var(--color-red); margin-top:2px;">Забелешка: ${escapeHtml(r.notes)}</div>` : ''}
         </td>
         <td>${escapeHtml(r.clientSnapshot.phone)}</td>
-        <td>${new Date(r.startTime).toLocaleDateString('mk-MK')}</td>
+        <td>${formatDate(r.startTime)}</td>
         <td><strong>${r.totalAmount.toFixed(1)}${getCurrencySymbol()}</strong></td>
         <td><span class="badge ${r.isPaid ? 'badge-success' : 'badge-warning'}">${r.isPaid ? 'Платено' : 'Ненаплатено'}</span></td>
         <td>${r.paymentMethod ? (r.paymentMethod === 'card' ? '💳 Картичка' : '💵 Кеш') : '-'}</td>
@@ -2823,8 +2856,8 @@ function applyReportPreset() {
     toDate = new Date(2030, 11, 31);
   }
 
-  fromInput.value = fromDate.toISOString().split('T')[0];
-  toInput.value = toDate.toISOString().split('T')[0];
+  fromInput.value = getLocalDateKey(fromDate);
+  toInput.value = getLocalDateKey(toDate);
   generateReport();
 }
 
@@ -2851,11 +2884,12 @@ function generateReport() {
     if (r.isPaid) paidRev += r.totalAmount || 0;
     else unpaidRev += r.totalAmount || 0;
 
+    const days = r.expectedReturnTime ? calculateDaysBetween(r.startTime, r.expectedReturnTime) : 1;
     (r.items || []).forEach(i => {
       const qty = i.quantity || 1;
       if (catStats[i.category]) {
         catStats[i.category].count += qty;
-        catStats[i.category].revenue += (i.dailyRate || 1.0) * qty;
+        catStats[i.category].revenue += (i.dailyRate ?? 1.0) * qty * days;
       }
     });
   });
@@ -2912,7 +2946,10 @@ function saveGeneralSettings() {
 
   document.querySelectorAll('.setting-cat-price').forEach(inp => {
     const cat = inp.getAttribute('data-cat');
-    db.settings.prices[cat] = parseFloat(inp.value) || 300;
+    const price = parseFloat(inp.value);
+    if (!(price >= 0) || price === db.settings.prices[cat]) return;
+    db.settings.prices[cat] = price;
+    db.equipment.forEach(e => { if (e.category === cat) e.pricePerDay = price; });
   });
 
   saveToStorage();
@@ -2935,16 +2972,40 @@ function importFromCSV() {
   reader.readAsText(file);
 }
 
+// Чита CSV со наводници, запирки и нови редови во самите полиња
+function parseCSV(text, delimiter) {
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let quoted = false;
+  const endCell = () => { row.push(cell.trim()); cell = ''; };
+  const endRow = () => { endCell(); if (row.some(Boolean)) rows.push(row); row = []; };
+  const src = text.replace(/^\uFEFF/, '');
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (quoted) {
+      if (ch !== '"') cell += ch;
+      else if (src[i + 1] === '"') { cell += '"'; i++; }
+      else quoted = false;
+    } else if (ch === '"' && cell.trim() === '') { quoted = true; cell = ''; }
+    else if (ch === delimiter) endCell();
+    else if (ch === '\n') endRow();
+    else if (ch !== '\r') cell += ch;
+  }
+  endRow();
+  return rows;
+}
+
 function processCSVImport(csvText) {
   try {
-    const lines = csvText.split(/\r\n|\n/).map(l => l.trim()).filter(Boolean);
-    if (lines.length < 2) {
+    const firstLine = csvText.split(/\r?\n/, 1)[0];
+    const rows = parseCSV(csvText, firstLine.includes(';') ? ';' : ',');
+    if (rows.length < 2) {
       showToast('CSV датотеката е празна или не содржи доволно редови!', 'error');
       return;
     }
 
-    const delimiter = lines[0].includes(';') ? ';' : ',';
-    const headers = lines[0].split(delimiter).map(h => h.trim().toUpperCase());
+    const headers = rows[0].map(h => h.toUpperCase());
 
     const colMap = {
       firstName: headers.findIndex(h => h.includes('ИМЕ') && !h.includes('ПРЕЗИМЕ')),
@@ -2964,22 +3025,24 @@ function processCSVImport(csvText) {
     let importedClients = 0;
     let importedRentals = 0;
 
-    for (let i = 1; i < lines.length; i++) {
-      const cols = lines[i].split(delimiter).map(c => c.trim().replace(/^"|"$/g, ''));
-      const firstName = colMap.firstName !== -1 ? cols[colMap.firstName] : '';
-      const lastName = colMap.lastName !== -1 ? cols[colMap.lastName] : '';
-      const phone = colMap.phone !== -1 ? cols[colMap.phone] : '';
-      const cardNumber = colMap.cardNumber !== -1 ? cols[colMap.cardNumber] : '';
+    for (let i = 1; i < rows.length; i++) {
+      const cols = rows[i];
+      const firstName = cols[colMap.firstName] || '';
+      const lastName = cols[colMap.lastName] || '';
+      const phone = cols[colMap.phone] || '';
+      const cardNumber = cols[colMap.cardNumber] || '';
 
       if (!firstName && !phone) continue;
 
-      let client = db.clients.find(c => c.phone === phone && phone !== '');
+      let client = db.clients.find(c => phone
+        ? c.phone === phone
+        : c.firstName === firstName && c.lastName === lastName);
       if (!client) {
         client = {
           id: 'c_csv_' + Date.now() + '_' + i,
           firstName: firstName || 'Клиент',
           lastName: lastName || '',
-          phone: phone || ('070' + Math.floor(100000 + Math.random() * 900000)),
+          phone: phone,
           cardNumber: cardNumber,
           notes: 'CSV увоз',
           createdAt: Date.now()
@@ -3050,16 +3113,27 @@ function processCSVImport(csvText) {
   }
 }
 
+function downloadFile(filename, content, type) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+// Текст што почнува со = + - @ Excel го извршува како формула. Броеви и телефони остануваат исти.
+function csvCell(value) {
+  let cell = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(cell) && !/^[+-]?[\d\s().\/-]+$/.test(cell)) cell = "'" + cell;
+  return `"${cell.replace(/"/g, '""')}"`;
+}
+
 function exportToCSV(filename, rows) {
   try {
-    const csvContent = 'data:text/csv;charset=utf-8,\uFEFF' + rows.map(e => e.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(',')).join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', filename);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadFile(filename, '\uFEFF' + rows.map(row => row.map(csvCell).join(',')).join('\n'), 'text/csv;charset=utf-8');
     showToast(`Датотеката "${filename}" е успешно преземена!`, 'success');
   } catch (err) {
     console.error('CSV export error:', err);
@@ -3094,7 +3168,7 @@ function exportClientsCSV() {
 function exportRentalsCSV() {
   const rows = [['Р_бр', 'Име', 'Телефон', 'Почеток', 'Враќање', 'Износ', 'Платено']];
   (db.rentals || []).forEach(r => {
-    rows.push([formatRentalCode(r), `${r.clientSnapshot.firstName} ${r.clientSnapshot.lastName}`, r.clientSnapshot.phone, new Date(r.startTime).toISOString(), r.actualReturnTime ? new Date(r.actualReturnTime).toISOString() : 'Активно', r.totalAmount, r.isPaid ? 'ДА' : 'НЕ']);
+    rows.push([formatRentalCode(r), `${r.clientSnapshot.firstName} ${r.clientSnapshot.lastName}`, r.clientSnapshot.phone, toDatetimeLocal(r.startTime).replace('T', ' '), r.actualReturnTime ? toDatetimeLocal(r.actualReturnTime).replace('T', ' ') : 'Активно', r.totalAmount, r.isPaid ? 'ДА' : 'НЕ']);
   });
   exportToCSV(`skirent_iznajmuvanja_${getExportFileTimestamp()}.csv`, rows);
 }
@@ -3115,14 +3189,8 @@ function exportReportCSV() {
 
 function exportFullBackupJSON() {
   try {
-    const filename = `skirent_backup_${new Date().toISOString().split('T')[0]}.json`;
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(db, null, 2));
-    const downloadAnchor = document.createElement('a');
-    downloadAnchor.setAttribute('href', dataStr);
-    downloadAnchor.setAttribute('download', filename);
-    document.body.appendChild(downloadAnchor);
-    downloadAnchor.click();
-    downloadAnchor.remove();
+    const filename = `skirent_backup_${getExportFileTimestamp()}.json`;
+    downloadFile(filename, JSON.stringify(db, null, 2), 'application/json');
     showToast(`Резервната копија "${filename}" е преземена!`, 'success');
   } catch (err) {
     console.error('Backup export error:', err);
@@ -3138,10 +3206,25 @@ function restoreFullBackupJSON(event) {
   reader.onload = async function (e) {
     try {
       const parsed = JSON.parse(e.target.result);
-      if (parsed && parsed.equipment && parsed.clients && parsed.rentals) {
-        parsed.isInitialized = true;
-        db = parsed;
-        await saveToStorage();
+      if (SkiShared.isValidState(parsed)) {
+        if (await resolveStorageMode() === 'server') {
+          await enqueue(async () => {
+            await callServer('/api/restore', { state: parsed });
+            const { revision, state } = await callServer('/api/state');
+            savedRevision = revision;
+            savedSnapshot = SkiShared.takeSnapshot(state);
+            useState(state);
+            // Старите измени веќе не важат, вратен е бекапот
+            hasUnsavedChanges = false;
+            clearTimeout(saveRetryTimer);
+            showStatusBanner(null);
+          });
+        } else {
+          useState(SkiShared.normalizeState({ ...parsed, isInitialized: true }));
+        }
+        prepareData();
+        if (!(await saveToStorage())) return;
+        if (syncChannel) syncChannel.postMessage('changed');
         setupCategoryChips();
         setupSettingsPrices();
         renderDashboard();
@@ -3163,6 +3246,7 @@ function restoreFullBackupJSON(event) {
     showToast('Грешка при читање на бекап датотеката!', 'error');
   };
   reader.readAsText(file);
+  event.target.value = ''; // истата датотека да може да се избере повторно
 }
 
 async function loadDemoSampleData() {

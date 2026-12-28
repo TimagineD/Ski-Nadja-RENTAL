@@ -2036,3 +2036,14 @@ select.form-select {
   color: var(--text);
   font-size: 0.85rem;
 }
+/* Се гледа само кога податоците не може да се зачуваат или вчитаат */
+.storage-banner {
+  position: fixed;
+  inset: 0 0 auto 0;
+  z-index: 100000;
+  padding: 14px 20px;
+  background: #b42318;
+  color: #fff;
+  font-weight: 700;
+  text-align: center;
+}

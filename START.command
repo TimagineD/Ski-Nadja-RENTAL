@@ -1,19 +1,11 @@
 #!/bin/bash
-# Double-click this file on Mac to start the Ski Nadja Rental server.
-# It will open your browser automatically.
-
+# Double-click this file on Mac to start Ski Nadja Rental.
 cd "$(dirname "$0")"
 
-echo "Starting Ski Nadja Rental..."
-
-# Install dependencies if needed
-if [ ! -d "node_modules" ]; then
-  echo "Installing dependencies (first run only)..."
-  npm install
+if ! command -v node >/dev/null; then
+  echo "Node.js is not installed. Install the LTS version from https://nodejs.org and try again."
+  read -r -p "Press Enter to close."
+  exit 1
 fi
 
-# Open browser after a short delay
-(sleep 2 && open "http://localhost:3000") &
-
-# Start the server
-node server.js
+node server.js --open || read -r -p "Press Enter to close."

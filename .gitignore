@@ -1,10 +1,17 @@
 .DS_Store
+node_modules/
 
-# Server
-server/node_modules/
-server/ski_nadja.db
-server/ski_nadja.db-shm
-server/ski_nadja.db-wal
-# Keep backups folder tracked but not the files inside
-server/backups/*.json
-1. JANUARI 2026.xlsx
+# Customer data must never be committed
+data/
+backups/
+SkiNadja-Data/
+server/
+*.db
+*.db-shm
+*.db-wal
+*.csv
+*.xlsx
+*backup*.json
+
+# Optional copy of Node for computers without it
+runtime/

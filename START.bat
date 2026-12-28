@@ -1,21 +1,20 @@
 @echo off
-:: Double-click this file on Windows to start the Ski Nadja Rental server.
-title Ski Nadja Rental - Server
-
+:: Double-click this file on Windows to start Ski Nadja Rental.
+title Ski Nadja Rental
 cd /d "%~dp0"
 
-echo Starting Ski Nadja Rental...
+set "NODE=node"
+if exist "runtime\node.exe" set "NODE=runtime\node.exe"
 
-:: Install dependencies if needed
-if not exist "node_modules" (
-  echo Installing dependencies (first run only)...
-  npm install
+"%NODE%" --version >nul 2>&1
+if errorlevel 1 (
+  echo.
+  echo   Node.js is not installed. Install the LTS version from https://nodejs.org
+  echo   and double-click START.bat again.
+  echo.
+  pause
+  exit /b 1
 )
 
-:: Open browser after short delay
-start "" /b timeout /t 2 /nobreak >nul & start "" "http://localhost:3000"
-
-:: Start the server
-node server.js
-
+"%NODE%" server.js --open
 pause
