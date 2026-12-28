@@ -21,6 +21,9 @@ Do these steps on the shop's laptop, in the browser they normally use, while nob
 3. Double-click **START.bat** (Windows) or **START.command** (Mac). The browser opens the app.
 4. Right-click START.bat and create a desktop shortcut.
 
+If a Mac refuses to open START.command, open **Terminal**, type `bash` and a space, drag `start.sh` from the app
+folder into the window and press Enter.
+
 Keep the black window open while working. Closing it stops the app, and nothing that was saved is lost.
 
 Nothing else is downloaded, so a laptop with no internet can be set up from a USB stick. You can also put
