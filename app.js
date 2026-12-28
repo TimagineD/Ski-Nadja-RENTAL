@@ -1782,8 +1782,10 @@ function openNewRentalModal() {
   renderRentalGearRows();
   calculateRentalPrice();
 
-  document.getElementById('nr-pay-status').value = 'unpaid';
-  document.getElementById('nr-pay-method-group').style.display = 'none';
+  // Ново изнајмување стандардно е платено во готовина
+  document.getElementById('nr-pay-status').value = 'paid';
+  document.getElementById('nr-pay-method').value = 'cash';
+  togglePaymentMethodSelect();
   document.getElementById('nr-notes').value = '';
   document.getElementById('nr-currency-label').textContent = getCurrencySymbol();
 
